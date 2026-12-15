@@ -49,6 +49,14 @@ It runs without root. ICMP uses unprivileged ping sockets and falls back to the 
 Runs on Linux, macOS and Windows. Release binaries for each tag: Linux x86_64, arm64 and armv7 (static, musl), macOS arm64, Windows x86_64 and arm64.
 On Windows the Wi-Fi details come from `netsh` and only show when Windows is in English.
 
+To run via Nix:
+
+```bash
+nix run github:patrickelectric/netcheck
+# --- or ---
+nix run github:patrickelectric/netcheck -- [OPTIONS]
+```
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
