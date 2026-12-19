@@ -26,13 +26,15 @@ const PUBLIC: [(&str, &str); 4] = [
     ("quad9", "9.9.9.9"),
     ("opendns", "208.67.222.222"),
 ];
-const DOH: [(&str, &str); 2] = [
+const DOH: [(&str, &str); 3] = [
     ("cloudflare", "https://cloudflare-dns.com/dns-query"),
     ("google", "https://dns.google/dns-query"),
+    ("quad9", "https://dns.quad9.net/dns-query"),
 ];
-const DOT: [(&str, &str, &str); 2] = [
+const DOT: [(&str, &str, &str); 3] = [
     ("cloudflare", "1.1.1.1", "one.one.one.one"),
     ("google", "8.8.8.8", "dns.google"),
+    ("quad9", "9.9.9.9", "dns.quad9.net"),
 ];
 
 // xorshift64, only needs to be unpredictable enough to dodge resolver caches
