@@ -31,6 +31,8 @@ async fn once(providers: Vec<speed::Provider>) -> anyhow::Result<()> {
     if cli::args().run_speedtest {
         speed::run(providers).await;
     }
+    // A second read, the counters only mean something as growth
+    link::refresh().await;
 
     let snapshot = state::snapshot();
     let verdict = verdict::evaluate(&snapshot);
