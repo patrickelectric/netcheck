@@ -431,6 +431,17 @@ fn nat(snapshot: &Snapshot) -> Option<Check> {
     ))
 }
 
+fn vpn(snapshot: &Snapshot) -> Option<Check> {
+    let link = &snapshot.link;
+    let active: Vec<String> = link
+        .vpn_interfaces
+        .iter()
+        .map(|interface| format!("vpn {interface}"))
+        .chain(link.proxies.iter().map(|proxy| format!("proxy {proxy}")))
+        .collect();
+    (!active.is_empty()).then(|| check("vpn/proxy", Status::Pass, active.join(", ")))
+}
+
 fn routes(snapshot: &Snapshot) -> Check {
     let warnings = &snapshot.link.route_warnings;
     if warnings.is_empty() {
@@ -556,13 +567,20 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     checks.extend(portal(snapshot));
     checks.extend(dns_hijack(snapshot));
     checks.extend(nat(snapshot));
+    checks.extend(vpn(snapshot));
+    let mut root_cause = root_cause(snapshot, &checks);
+    // Latency and DNS go through the tunnel or proxy, not straight to the ISP
+    let vpn = checks.iter().find(|check| check.name == "vpn/proxy");
+    if let Some(vpn) = vpn.filter(|_| root_cause != "No problem found") {
+        root_cause += &format!(" (with {} active)", vpn.detail);
+    }
     Verdict {
         status: checks
             .iter()
             .map(|check| check.status)
             .max()
             .unwrap_or(Status::Pass),
-        root_cause: root_cause(snapshot, &checks),
+        root_cause,
         checks,
     }
 }
@@ -848,6 +866,24 @@ mod tests {
         assert_eq!(status(&evaluate(&snapshot), "interface"), Status::Pass);
         snapshot.link.counters_growth.rx_errors = 3;
         assert_eq!(status(&evaluate(&snapshot), "interface"), Status::Warn);
+    }
+
+    #[test]
+    fn vpn_or_proxy() {
+        let mut snapshot = healthy();
+        snapshot.link.vpn_interfaces = vec!["wg0".into()];
+        snapshot.link.proxies = vec!["HTTPS_PROXY proxy.example:3128".into()];
+        let verdict = evaluate(&snapshot);
+        assert_eq!(
+            detail_of(&verdict.checks, "vpn/proxy"),
+            "vpn wg0, proxy HTTPS_PROXY proxy.example:3128"
+        );
+        assert_eq!(verdict.root_cause, "No problem found");
+        snapshot.dns.push(dns("router", "udp", 40.0));
+        assert_eq!(
+            evaluate(&snapshot).root_cause,
+            "DNS layer, ICMP to public IPs is fine: errors: router/udp 40% (with vpn wg0, proxy HTTPS_PROXY proxy.example:3128 active)"
+        );
     }
 
     #[test]
