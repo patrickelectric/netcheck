@@ -10,7 +10,7 @@ use crate::state::Snapshot;
 
 pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
     let [info, anomalies] =
-        Layout::vertical([Constraint::Length(15), Constraint::Min(4)]).areas(area);
+        Layout::vertical([Constraint::Length(16), Constraint::Min(4)]).areas(area);
     let link = &snapshot.link;
     let extra = &snapshot.extra;
 
@@ -77,6 +77,11 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         "captive portal {}  dns hijack {}",
         portal(extra),
         extra.dns_hijack.as_deref().unwrap_or("none")
+    )));
+    lines.push(Line::raw(format!(
+        "nat {}  public ip {}",
+        extra.nat.as_deref().unwrap_or("-"),
+        extra.public_ip.as_deref().unwrap_or("-")
     )));
     frame.render_widget(
         Paragraph::new(lines)
