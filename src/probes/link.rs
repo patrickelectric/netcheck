@@ -8,7 +8,16 @@ use crate::os::{Host, Os};
 use crate::state::{self, Link, Tailscale};
 
 const REFRESH: Duration = Duration::from_secs(3);
-const VPN_PREFIXES: [&str; 6] = ["tun", "tap", "wg", "ppp", "utun", "tailscale"];
+const VPN_PREFIXES: [&str; 8] = [
+    "tun",
+    "tap",
+    "wg",
+    "ppp",
+    "utun",
+    "tailscale",
+    "nordlynx",
+    "mullvad",
+];
 
 async fn tailscale() -> Option<Tailscale> {
     parse_tailscale(&command("tailscale", &["status", "--json"]).await?)
@@ -134,6 +143,13 @@ mod tests {
     "MagicDNSEnabled": true
   }
 }"#;
+
+    #[test]
+    fn vpn_names() {
+        assert!(is_vpn("nordlynx"));
+        assert!(is_vpn("Mullvad"));
+        assert!(!is_vpn("enp8s0"));
+    }
 
     #[test]
     fn global_v6() {
