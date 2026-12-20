@@ -25,6 +25,10 @@ pub struct Args {
     #[arg(long, value_delimiter = ',')]
     pub speed_provider: Vec<String>,
 
+    /// Host or IP to also trace, ping and connect to, repeatable, the first one is traced
+    #[arg(long)]
+    pub target: Vec<String>,
+
     /// Interval between hop probes
     #[arg(long, default_value_t = 1000)]
     pub interval_ms: u64,
