@@ -42,6 +42,31 @@ pub struct Wifi {
     pub signal_pct: Option<u8>,
 }
 
+// Interface and Wi-Fi counters, totals since boot as read or what they grew by
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Counters {
+    pub rx_errors: u64,
+    pub tx_errors: u64,
+    pub rx_dropped: u64,
+    pub tx_dropped: u64,
+    pub tx_packets: u64,
+    pub tx_retries: u64,
+    pub tx_failed: u64,
+}
+
+impl Counters {
+    // A counter that went back was reset or wrapped, it adds nothing this time
+    pub fn grow(&mut self, old: &Counters, new: &Counters) {
+        self.rx_errors += new.rx_errors.saturating_sub(old.rx_errors);
+        self.tx_errors += new.tx_errors.saturating_sub(old.tx_errors);
+        self.rx_dropped += new.rx_dropped.saturating_sub(old.rx_dropped);
+        self.tx_dropped += new.tx_dropped.saturating_sub(old.tx_dropped);
+        self.tx_packets += new.tx_packets.saturating_sub(old.tx_packets);
+        self.tx_retries += new.tx_retries.saturating_sub(old.tx_retries);
+        self.tx_failed += new.tx_failed.saturating_sub(old.tx_failed);
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Tailscale {
     pub state: String,
@@ -61,6 +86,10 @@ pub struct Link {
     pub vpn_interfaces: Vec<String>,
     pub wifi: Option<Wifi>,
     pub tailscale: Option<Tailscale>,
+    pub speed_mbps: Option<u32>,
+    pub counters: Counters,
+    // Growth since the network was joined, the boot totals would always look bad
+    pub counters_growth: Counters,
 }
 
 impl Link {
@@ -230,7 +259,7 @@ impl State {
 
     // Everything measured on the old network goes at once, under the same lock
     // that swaps the link, so no table or verdict mixes the two networks
-    pub fn set_link(&mut self, link: Link) -> bool {
+    pub fn set_link(&mut self, mut link: Link) -> bool {
         let changed = self.generation == 0 || fingerprint(&self.link) != fingerprint(&link);
         if changed {
             // The first read is the startup, not a change
@@ -252,6 +281,15 @@ impl State {
                 .as_deref()
                 .and_then(|gateway| gateway.parse().ok());
             self.set_targets(hops::tag(gateway, &[]));
+        } else {
+            link.counters_growth = self.link.counters_growth.clone();
+            link.counters_growth
+                .grow(&self.link.counters, &link.counters);
+            if let (Some(old), Some(new)) = (self.link.speed_mbps, link.speed_mbps) {
+                if old != new {
+                    self.log(format!("link speed changed: {old} -> {new} Mbit/s"));
+                }
+            }
         }
         self.link = link;
         changed
@@ -568,6 +606,37 @@ mod tests {
 
     fn last_anomaly(state: &State) -> &str {
         &state.anomalies.back().unwrap().1.what
+    }
+
+    #[test]
+    fn counters_growth() {
+        let read = |rx_errors, speed_mbps| Link {
+            counters: Counters {
+                rx_errors,
+                ..Default::default()
+            },
+            speed_mbps: Some(speed_mbps),
+            ..wired_link()
+        };
+        let mut state = State::default();
+        // Errors from before the start do not count
+        state.set_link(read(500, 1000));
+        assert_eq!(state.link.counters_growth.rx_errors, 0);
+        state.set_link(read(503, 1000));
+        state.set_link(read(510, 1000));
+        assert_eq!(state.link.counters_growth.rx_errors, 10);
+        // The driver reset its counters
+        state.set_link(read(2, 100));
+        assert_eq!(state.link.counters_growth.rx_errors, 10);
+        assert_eq!(
+            last_anomaly(&state),
+            "link speed changed: 1000 -> 100 Mbit/s"
+        );
+        state.set_link(Link {
+            interface: Some("wlan0".into()),
+            ..read(4, 100)
+        });
+        assert_eq!(state.link.counters_growth.rx_errors, 0);
     }
 
     #[test]
