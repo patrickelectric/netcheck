@@ -5,12 +5,12 @@ use ratatui::widgets::{Block, List, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::unix_now;
-use crate::report::{list, ms};
+use crate::report::{list, ms, portal};
 use crate::state::Snapshot;
 
 pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
     let [info, anomalies] =
-        Layout::vertical([Constraint::Length(14), Constraint::Min(4)]).areas(area);
+        Layout::vertical([Constraint::Length(15), Constraint::Min(4)]).areas(area);
     let link = &snapshot.link;
     let extra = &snapshot.extra;
 
@@ -73,6 +73,7 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         "path MTU to 1.1.1.1 {}",
         extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string())
     )));
+    lines.push(Line::raw(format!("captive portal {}", portal(extra))));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
