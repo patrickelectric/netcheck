@@ -18,6 +18,7 @@ const VPN_PREFIXES: [&str; 8] = [
     "nordlynx",
     "mullvad",
 ];
+const PROXY_VARIABLES: [&str; 3] = ["http_proxy", "https_proxy", "all_proxy"];
 
 async fn tailscale() -> Option<Tailscale> {
     parse_tailscale(&command("tailscale", &["status", "--json"]).await?)
@@ -72,6 +73,7 @@ pub fn describe(link: &Link) -> String {
 pub async fn refresh() -> bool {
     let mut link = Host::link().await;
     link.tailscale = tailscale().await;
+    link.proxies = proxies(std::env::vars());
     state::with(|state| state.set_link(link))
 }
 
@@ -90,6 +92,22 @@ pub fn is_vpn(interface: &str) -> bool {
     VPN_PREFIXES
         .iter()
         .any(|prefix| interface.starts_with(prefix))
+}
+
+// Only the address, a proxy URL can carry a password
+pub fn proxies(variables: impl Iterator<Item = (String, String)>) -> Vec<String> {
+    let mut proxies: Vec<String> = variables
+        .filter(|(name, value)| {
+            !value.is_empty() && PROXY_VARIABLES.contains(&name.to_ascii_lowercase().as_str())
+        })
+        .map(|(name, value)| {
+            let address = value.split("://").last().unwrap_or_default();
+            let address = address.rsplit('@').next().unwrap_or_default();
+            format!("{name} {}", address.trim_end_matches('/'))
+        })
+        .collect();
+    proxies.sort();
+    proxies
 }
 
 pub fn is_global_v6(address: &str) -> bool {
@@ -143,6 +161,21 @@ mod tests {
     "MagicDNSEnabled": true
   }
 }"#;
+
+    #[test]
+    fn proxy_variables() {
+        let variables = [
+            ("PATH", "/usr/bin"),
+            ("HTTPS_PROXY", "http://user:secret@proxy.example:3128/"),
+            ("all_proxy", "socks5://10.0.0.1:1080"),
+            ("http_proxy", ""),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()));
+        assert_eq!(
+            proxies(variables.into_iter()),
+            ["HTTPS_PROXY proxy.example:3128", "all_proxy 10.0.0.1:1080"]
+        );
+    }
 
     #[test]
     fn vpn_names() {
