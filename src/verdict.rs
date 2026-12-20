@@ -359,6 +359,24 @@ fn mtu(snapshot: &Snapshot) -> Check {
     }
 }
 
+fn portal(snapshot: &Snapshot) -> Option<Check> {
+    let extra = &snapshot.extra;
+    Some(match extra.portal_status? {
+        204 => check("portal", Status::Pass, "no captive portal".into()),
+        status => check(
+            "portal",
+            Status::Fail,
+            format!(
+                "HTTP {status} {}",
+                extra
+                    .portal_location
+                    .as_deref()
+                    .unwrap_or("in place of 204")
+            ),
+        ),
+    })
+}
+
 fn routes(snapshot: &Snapshot) -> Check {
     let warnings = &snapshot.link.route_warnings;
     if warnings.is_empty() {
@@ -385,6 +403,13 @@ fn detail_of(checks: &[Check], name: &str) -> String {
 
 fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
     let public_ok = public_loss(snapshot).is_some_and(|loss| loss < LOSS_WARN_PCT);
+    // The portal answers for everything, every other check would blame the internet
+    if status_of(checks, "portal") == Status::Fail {
+        return format!(
+            "Captive portal, sign in to the network: {}",
+            detail_of(checks, "portal")
+        );
+    }
     if status_of(checks, "gateway") != Status::Pass
         || status_of(checks, "wifi signal") == Status::Fail
     {
@@ -455,6 +480,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     ]);
     checks.extend(bufferbloat(snapshot));
     checks.extend([ipv6(snapshot), mtu(snapshot), routes(snapshot)]);
+    checks.extend(portal(snapshot));
     Verdict {
         status: checks
             .iter()
@@ -676,6 +702,23 @@ mod tests {
         assert_eq!(
             verdict.root_cause,
             "Upstream: connect stalls over 1 s to github.com"
+        );
+    }
+
+    #[test]
+    fn captive_portal() {
+        let mut snapshot = healthy();
+        snapshot.extra.portal_status = Some(204);
+        assert_eq!(status(&evaluate(&snapshot), "portal"), Status::Pass);
+
+        snapshot.extra.portal_status = Some(302);
+        snapshot.extra.portal_location = Some("http://login.hotel.example/".into());
+        set_loss(&mut snapshot, "cloudflare", 100.0);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "portal"), Status::Fail);
+        assert_eq!(
+            verdict.root_cause,
+            "Captive portal, sign in to the network: HTTP 302 http://login.hotel.example/"
         );
     }
 
