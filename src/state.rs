@@ -122,6 +122,7 @@ pub struct Extra {
     pub pmtu: Option<u16>,
     pub portal_status: Option<u16>,
     pub portal_location: Option<String>,
+    pub dns_hijack: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

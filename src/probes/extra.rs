@@ -118,13 +118,14 @@ pub async fn round(link: &Link) {
     let v4 = addresses.iter().find(|address| address.is_ipv4()).copied();
     let v6 = addresses.iter().find(|address| address.is_ipv6()).copied();
 
-    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu, portal) = tokio::join!(
+    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu, portal, dns_hijack) = tokio::join!(
         resolve_time(server, dns::TYPE_A),
         resolve_time(server, dns::TYPE_AAAA),
         connect_time(v4),
         connect_time(v6),
         path_mtu(),
         portal(),
+        dns::hijacked(link),
     );
     let (portal_status, portal_location) = portal.unzip();
     let extra = Extra {
@@ -137,6 +138,7 @@ pub async fn round(link: &Link) {
         pmtu,
         portal_status,
         portal_location: portal_location.flatten(),
+        dns_hijack,
     };
     if let Some(pmtu) = pmtu.filter(|pmtu| *pmtu < PMTU_MAX) {
         state::anomaly(format!("path MTU to {PMTU_TARGET} is {pmtu}"));

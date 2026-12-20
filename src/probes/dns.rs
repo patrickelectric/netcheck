@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,6 +15,8 @@ use crate::state::{self, Group, Link};
 pub const DOMAIN: &str = "cloudflare.com";
 pub const TYPE_A: u16 = 1;
 pub const TYPE_AAAA: u16 = 28;
+// RFC 6761 reserves .invalid, an address for it was made up on the way
+const NXDOMAIN: &str = "netcheck-nxdomain-probe.invalid";
 const TIMEOUT: Duration = Duration::from_secs(2);
 const INTERVAL: Duration = Duration::from_secs(5);
 // Spreads a round over about two seconds, a burst of new flows gets dropped by some NAT routers
@@ -91,6 +93,92 @@ pub fn check(reply: &[u8], id: u16) -> Result<()> {
         5 => Err(anyhow!("REFUSED")),
         rcode => Err(anyhow!("rcode {rcode}")),
     }
+}
+
+fn skip_name(reply: &[u8], mut position: usize) -> Option<usize> {
+    loop {
+        match *reply.get(position)? {
+            0 => return Some(position + 1),
+            // A compression pointer ends the name
+            length if length & 0xc0 == 0xc0 => return Some(position + 2),
+            length => position += 1 + usize::from(length),
+        }
+    }
+}
+
+pub fn answers_v4(reply: &[u8]) -> Vec<Ipv4Addr> {
+    let number = |at: usize| {
+        reply
+            .get(at..at + 2)
+            .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
+    };
+    let mut addresses = Vec::new();
+    let mut position = Some(12);
+    for _ in 0..number(4).unwrap_or_default() {
+        position = position
+            .and_then(|position| skip_name(reply, position))
+            .map(|end| end + 4);
+    }
+    for _ in 0..number(6).unwrap_or_default() {
+        let Some(start) = position.and_then(|position| skip_name(reply, position)) else {
+            break;
+        };
+        let (Some(kind), Some(length)) = (number(start), number(start + 8)) else {
+            break;
+        };
+        let data = start + 10;
+        if let (TYPE_A, Some(&[a, b, c, d])) = (kind, reply.get(data..data + 4)) {
+            if length == 4 {
+                addresses.push(Ipv4Addr::new(a, b, c, d));
+            }
+        }
+        position = Some(data + usize::from(length));
+    }
+    addresses
+}
+
+fn is_local(ip: &Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_loopback() || ip.is_link_local()
+}
+
+// GeoDNS gives every resolver its own public answer, only an answer for a name
+// that does not exist or a public name pointing inside the network is a lie
+pub fn hijack(nxdomain: &[Ipv4Addr], local: &[Ipv4Addr], trusted: &[Ipv4Addr]) -> Option<String> {
+    if let Some(ip) = nxdomain.first() {
+        return Some(format!("{NXDOMAIN} resolves to {ip}"));
+    }
+    let inside = local.iter().find(|ip| is_local(ip))?;
+    trusted
+        .iter()
+        .any(|ip| !is_local(ip))
+        .then(|| format!("{DOMAIN} resolves to {inside}"))
+}
+
+async fn lookup<F: Future<Output = Result<Vec<u8>>>>(
+    name: &str,
+    exchange: impl FnOnce(Vec<u8>) -> F,
+) -> Vec<Ipv4Addr> {
+    let id = random() as u16;
+    match tokio::time::timeout(TIMEOUT, exchange(encode(id, name, TYPE_A))).await {
+        Ok(Ok(reply)) if decode(&reply, id).is_ok() => answers_v4(&reply),
+        _ => Vec::new(),
+    }
+}
+
+// The resolvers of the network against DoH, which nothing on the way can rewrite
+pub async fn hijacked(link: &Link) -> Option<String> {
+    let trusted = lookup(DOMAIN, |packet| doh(DOH[0].1, packet)).await;
+    for (name, address, _) in resolvers(link) {
+        if !matches!(name.as_str(), "router" | "system") {
+            continue;
+        }
+        let nxdomain = lookup(NXDOMAIN, |packet| udp(address, packet)).await;
+        let local = lookup(DOMAIN, |packet| udp(address, packet)).await;
+        if let Some(reason) = hijack(&nxdomain, &local, &trusted) {
+            return Some(format!("{name} {address}: {reason}"));
+        }
+    }
+    None
 }
 
 // MagicDNS has no upstream for outside names on every setup, it gets a name in its own tailnet
@@ -359,6 +447,41 @@ mod tests {
         assert!(check(&reply(&query, 0), 8).is_err());
         // A query echoed back is not a response
         assert!(check(&query, 7).is_err());
+    }
+
+    #[test]
+    fn answer_addresses() {
+        let mut packet = reply(&encode(7, "www.example.com", TYPE_A), 0);
+        packet[7] = 2;
+        // A CNAME, then the A record, both named by a pointer to the question
+        packet.extend([0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, 16]);
+        packet.extend([0xc0, 16, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 215, 14]);
+        assert_eq!(answers_v4(&packet), [Ipv4Addr::new(93, 184, 215, 14)]);
+        assert!(answers_v4(&reply(&encode(7, "x.example.com", TYPE_A), 3)).is_empty());
+        // Truncated in the middle of the record
+        assert!(answers_v4(&packet[..packet.len() - 2]).is_empty());
+    }
+
+    #[test]
+    fn hijacked_answers() {
+        let public = [Ipv4Addr::new(104, 16, 132, 229)];
+        let inside = [Ipv4Addr::new(192, 168, 1, 1)];
+        assert_eq!(hijack(&[], &public, &public), None);
+        // GeoDNS, another public address is not a lie
+        assert_eq!(
+            hijack(&[], &[Ipv4Addr::new(104, 16, 133, 229)], &public),
+            None
+        );
+        assert_eq!(
+            hijack(&public, &public, &public).unwrap(),
+            "netcheck-nxdomain-probe.invalid resolves to 104.16.132.229"
+        );
+        assert_eq!(
+            hijack(&[], &inside, &public).unwrap(),
+            "cloudflare.com resolves to 192.168.1.1"
+        );
+        // Without a trusted answer there is nothing to compare with
+        assert_eq!(hijack(&[], &inside, &[]), None);
     }
 
     #[test]
