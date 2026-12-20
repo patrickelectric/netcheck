@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::probes::command;
 use crate::probes::link::is_vpn;
-use crate::state::{Link, Wifi};
+use crate::state::{Counters, Link, Wifi};
 
 // Default routes best first, then the addresses and resolvers of the best one, as JSON
 const POWERSHELL_LINK: &str = r#"
@@ -12,12 +12,15 @@ $routes = @(Get-NetRoute -PolicyStore ActiveStore -DestinationPrefix '0.0.0.0/0'
     Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
     ForEach-Object { @{ interface = $_.InterfaceAlias; family = [string]$_.AddressFamily; gateway = $_.NextHop } })
 $best = @($routes | Where-Object { $_.family -eq 'IPv4' }) + $routes | Select-Object -First 1
-$addresses = @(); $dns = @()
+$addresses = @(); $dns = @(); $stats = $null; $speed = $null
 if ($best) {
     $addresses = @(Get-NetIPAddress -InterfaceAlias $best.interface | ForEach-Object { "$($_.IPAddress)/$($_.PrefixLength)" })
     $dns = @(Get-DnsClientServerAddress -InterfaceAlias $best.interface | ForEach-Object { $_.ServerAddresses })
+    $stats = Get-NetAdapterStatistics -Name $best.interface |
+        Select-Object ReceivedPacketErrors, OutboundPacketErrors, ReceivedDiscardedPackets, OutboundDiscardedPackets, SentUnicastPackets
+    $speed = (Get-NetAdapter -Name $best.interface).ReceiveLinkSpeed
 }
-ConvertTo-Json -Compress -Depth 3 @{ interface = $best.interface; routes = $routes; addresses = $addresses; dns = $dns }
+ConvertTo-Json -Compress -Depth 3 @{ interface = $best.interface; routes = $routes; addresses = $addresses; dns = $dns; stats = $stats; speed = $speed }
 "#;
 
 pub async fn read() -> Link {
@@ -76,6 +79,7 @@ pub fn parse_powershell_link(output: &str) -> Link {
         })
         .collect();
     let interface = json["interface"].as_str().map(String::from);
+    let stat = |name: &str| json["stats"][name].as_u64().unwrap_or_default();
     let (ipv4, ipv6) = strings(&json["addresses"])
         .into_iter()
         .partition(|address| !address.contains(':'));
@@ -100,6 +104,19 @@ pub fn parse_powershell_link(output: &str) -> Link {
         ipv4,
         ipv6,
         dns_servers: strings(&json["dns"]),
+        // Bits per second
+        speed_mbps: json["speed"]
+            .as_u64()
+            .map(|speed| (speed / 1_000_000) as u32)
+            .filter(|speed| *speed > 0),
+        counters: Counters {
+            rx_errors: stat("ReceivedPacketErrors"),
+            tx_errors: stat("OutboundPacketErrors"),
+            rx_dropped: stat("ReceivedDiscardedPackets"),
+            tx_dropped: stat("OutboundDiscardedPackets"),
+            tx_packets: stat("SentUnicastPackets"),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }
@@ -132,7 +149,7 @@ pub fn parse_netsh_wlan(output: &str, interface: &str) -> Option<Wifi> {
 mod tests {
     use super::*;
 
-    const POWERSHELL_LINK: &str = r#"{"interface":"Wi-Fi","routes":[{"interface":"Wi-Fi","family":"IPv4","gateway":"192.168.1.1"},{"interface":"Ethernet","family":"IPv4","gateway":"10.0.0.1"},{"interface":"Wi-Fi","family":"IPv6","gateway":"fe80::1"}],"addresses":["fe80::1a2b%12/64","2001:db8::1a2b/64","192.168.1.23/24"],"dns":["192.168.1.1","2001:db8::53"]}"#;
+    const POWERSHELL_LINK: &str = r#"{"interface":"Wi-Fi","routes":[{"interface":"Wi-Fi","family":"IPv4","gateway":"192.168.1.1"},{"interface":"Ethernet","family":"IPv4","gateway":"10.0.0.1"},{"interface":"Wi-Fi","family":"IPv6","gateway":"fe80::1"}],"addresses":["fe80::1a2b%12/64","2001:db8::1a2b/64","192.168.1.23/24"],"dns":["192.168.1.1","2001:db8::53"],"stats":{"ReceivedPacketErrors":4,"OutboundPacketErrors":1,"ReceivedDiscardedPackets":120,"OutboundDiscardedPackets":0,"SentUnicastPackets":81234},"speed":866700000}"#;
 
     const NETSH_WLAN: &str = "
 There are 2 interfaces on the system:
@@ -169,6 +186,11 @@ There are 2 interfaces on the system:
             link.route_warnings,
             vec!["2 default routes: Wi-Fi via 192.168.1.1, Ethernet via 10.0.0.1"]
         );
+        assert_eq!(link.speed_mbps, Some(866));
+        assert_eq!(link.counters.rx_errors, 4);
+        assert_eq!(link.counters.tx_errors, 1);
+        assert_eq!(link.counters.rx_dropped, 120);
+        assert_eq!(link.counters.tx_packets, 81234);
         assert!(parse_powershell_link("").gateway.is_none());
         let offline = parse_powershell_link(r#"{"routes":[],"addresses":[],"dns":[]}"#);
         assert!(!offline.online());
