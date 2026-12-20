@@ -1,6 +1,6 @@
 use crate::probes::command;
 use crate::probes::link::{is_global_v6, is_vpn};
-use crate::state::{Link, Wifi};
+use crate::state::{Counters, Link, Wifi};
 
 pub async fn read() -> Link {
     let mut link = Link::default();
@@ -37,6 +37,9 @@ pub async fn read() -> Link {
                 link.wifi = Some(wifi);
             }
         }
+        if let Some(output) = command("netstat", &["-I", &interface]).await {
+            link.counters = parse_netstat_interface(&output);
+        }
         if is_vpn(&interface) {
             link.vpn_interfaces.push(interface);
         }
@@ -68,6 +71,31 @@ pub fn parse_netstat_defaults(output: &str) -> Vec<String> {
             Some(format!("{} via {}", fields.get(3)?, fields.get(1)?))
         })
         .collect()
+}
+
+// Only the <Link#> row counts errors, the address rows show "-"
+pub fn parse_netstat_interface(output: &str) -> Counters {
+    let mut lines = output.lines();
+    let header: Vec<&str> = lines
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    let Some(row) = lines.find(|line| line.contains("<Link#")) else {
+        return Counters::default();
+    };
+    let row: Vec<&str> = row.split_whitespace().collect();
+    // Numbers are aligned from the right, a missing address shifts the left
+    let column = |name: &str| {
+        let from_end = header.len() - header.iter().position(|field| *field == name)?;
+        row.get(row.len().checked_sub(from_end)?)?.parse().ok()
+    };
+    Counters {
+        rx_errors: column("Ierrs").unwrap_or_default(),
+        tx_errors: column("Oerrs").unwrap_or_default(),
+        tx_packets: column("Opkts").unwrap_or_default(),
+        ..Default::default()
+    }
 }
 
 pub fn parse_ifconfig(output: &str) -> (Vec<String>, Vec<String>) {
@@ -276,6 +304,25 @@ resolver #1
             parse_netstat_defaults(NETSTAT),
             vec!["en0 via 192.168.1.1", "en7 via 10.0.0.1"]
         );
+    }
+
+    #[test]
+    fn macos_netstat_interface() {
+        let output =
+            "Name       Mtu   Network       Address            Ipkts Ierrs    Opkts Oerrs  Coll
+en0        1500  <Link#11>   a4:83:e7:12:34:56  4818123    12  2961234     3     0
+en0        1500  192.168.1     192.168.1.23     4818123     -  2961234     -     -
+";
+        let counters = parse_netstat_interface(output);
+        assert_eq!(counters.rx_errors, 12);
+        assert_eq!(counters.tx_errors, 3);
+        assert_eq!(counters.tx_packets, 2961234);
+        let utun =
+            "Name       Mtu   Network       Address            Ipkts Ierrs    Opkts Oerrs  Coll
+utun4      1380  <Link#24>                        1200     1     900     0     0
+";
+        assert_eq!(parse_netstat_interface(utun).rx_errors, 1);
+        assert_eq!(parse_netstat_interface(""), Counters::default());
     }
 
     #[test]
