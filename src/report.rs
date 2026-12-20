@@ -1,4 +1,4 @@
-use crate::state::{EntrySnapshot, Extra, Snapshot, SpeedResult, Stats};
+use crate::state::{EntrySnapshot, Extra, Link, Snapshot, SpeedResult, Stats};
 use crate::verdict::Verdict;
 
 pub fn json(snapshot: &Snapshot, verdict: &Verdict) -> serde_json::Result<String> {
@@ -26,6 +26,20 @@ pub fn portal(extra: &Extra) -> String {
             extra.portal_location.as_deref().unwrap_or("-")
         ),
     }
+}
+
+pub fn counters(link: &Link) -> String {
+    let growth = &link.counters_growth;
+    format!(
+        "speed {} Mbit/s, since joined: errors rx {} tx {}, drops rx {} tx {}, wifi retries {} failed {}",
+        link.speed_mbps.map_or("-".into(), |speed| speed.to_string()),
+        growth.rx_errors,
+        growth.tx_errors,
+        growth.rx_dropped,
+        growth.tx_dropped,
+        growth.tx_retries,
+        growth.tx_failed
+    )
 }
 
 pub fn list(values: &[String]) -> String {
@@ -100,6 +114,7 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
                 .map_or("-".into(), |signal| signal.to_string())
         );
     }
+    output += &format!("  {}\n", counters(link));
     if let Some(tailscale) = &link.tailscale {
         output += &format!(
             "  tailscale {} {}, MagicDNS {}\n",
