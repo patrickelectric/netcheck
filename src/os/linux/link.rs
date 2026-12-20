@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::probes::command;
 use crate::probes::link::is_vpn;
-use crate::state::{Link, Wifi};
+use crate::state::{Counters, Link, Wifi};
 
 #[derive(Debug, PartialEq)]
 pub struct Route {
@@ -47,8 +47,15 @@ pub async fn read() -> Link {
             link.ipv4.extend(address.ipv4.iter().cloned());
             link.ipv6.extend(address.ipv6.iter().cloned());
         }
+        link.counters = counters(interface);
+        link.speed_mbps = std::fs::read_to_string(format!("/sys/class/net/{interface}/speed"))
+            .ok()
+            .and_then(|speed| parse_speed(&speed));
         if std::path::Path::new(&format!("/sys/class/net/{interface}/wireless")).exists() {
             link.wifi = Some(wifi(interface).await);
+            if let Some(output) = command("iw", &["dev", interface, "station", "dump"]).await {
+                (link.counters.tx_retries, link.counters.tx_failed) = parse_station_dump(&output);
+            }
         }
     }
     link.interface = interface;
@@ -65,6 +72,40 @@ pub async fn read() -> Link {
         }
     }
     link
+}
+
+fn counters(interface: &str) -> Counters {
+    let read = |name: &str| {
+        std::fs::read_to_string(format!("/sys/class/net/{interface}/statistics/{name}"))
+            .ok()
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_default()
+    };
+    Counters {
+        rx_errors: read("rx_errors"),
+        tx_errors: read("tx_errors"),
+        rx_dropped: read("rx_dropped"),
+        tx_dropped: read("tx_dropped"),
+        tx_packets: read("tx_packets"),
+        ..Default::default()
+    }
+}
+
+// Wi-Fi and a cable without carrier report -1 or fail the read
+pub fn parse_speed(content: &str) -> Option<u32> {
+    content.trim().parse().ok().filter(|speed| *speed > 0)
+}
+
+// Retries and failures to the access point
+pub fn parse_station_dump(output: &str) -> (u64, u64) {
+    let field = |name: &str| {
+        output
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(name))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_default()
+    };
+    (field("tx retries:"), field("tx failed:"))
 }
 
 async fn wifi(interface: &str) -> Wifi {
@@ -429,6 +470,22 @@ no:Neighbor-AP:1:195 Mbit/s:84:2412 MHz
         assert_eq!(wifi.channel, Some(149));
         assert_eq!(wifi.rssi_dbm, Some(-61));
         assert_eq!(wifi.rate_mbps, Some(1080.6));
+    }
+
+    #[test]
+    fn station_dump() {
+        let output = "Station 02:00:00:11:22:33 (on wlan0)
+	inactive time:	12 ms
+	rx packets:	182733
+	tx packets:	91234
+	tx retries:	4521
+	tx failed:	17
+	signal:  	-61 dBm
+";
+        assert_eq!(parse_station_dump(output), (4521, 17));
+        assert_eq!(parse_station_dump(""), (0, 0));
+        assert_eq!(parse_speed("1000\n"), Some(1000));
+        assert_eq!(parse_speed("-1\n"), None);
     }
 
     #[test]
