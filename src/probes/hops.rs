@@ -1,4 +1,4 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -90,8 +90,24 @@ pub fn tag(gateway: Option<IpAddr>, trace: &[IpAddr]) -> Vec<(String, IpAddr)> {
     tagged
 }
 
-async fn trace() -> Vec<IpAddr> {
-    let (program, args) = Host::trace(TRACE_TARGET, MAX_HOPS);
+// --target hosts, the anycast public targets answer close by and hide the ISP peering
+async fn custom() -> Vec<(String, IpAddr)> {
+    let mut targets = Vec::new();
+    for host in &crate::cli::args().target {
+        let address = tokio::net::lookup_host((host.as_str(), 0))
+            .await
+            .ok()
+            .and_then(|mut addresses| addresses.find(SocketAddr::is_ipv4));
+        match address {
+            Some(address) => targets.push((host.clone(), address.ip())),
+            None => state::anomaly(format!("failed to resolve target {host}")),
+        }
+    }
+    targets
+}
+
+async fn trace(target: &str) -> Vec<IpAddr> {
+    let (program, args) = Host::trace(target, MAX_HOPS);
 
     let Ok(mut child) = tokio::process::Command::new(program)
         .args(args)
@@ -125,7 +141,12 @@ async fn trace() -> Vec<IpAddr> {
 pub async fn discover() {
     let (generation, gateway) = state::with(|state| (state.generation, state.link.gateway.clone()));
     let gateway = gateway.and_then(|gateway| gateway.parse().ok());
-    let targets = tag(gateway, &trace().await);
+    let custom = custom().await;
+    let target = custom
+        .first()
+        .map_or(TRACE_TARGET.to_string(), |(_, ip)| ip.to_string());
+    let mut targets = tag(gateway, &trace(&target).await);
+    targets.extend(custom);
     state::with(|state| {
         state.ping_method = format!("{:?}", ping::method()).to_lowercase();
         // The network changed while tracing, a newer trace owns the targets
