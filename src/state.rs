@@ -84,6 +84,7 @@ pub struct Link {
     pub route_warnings: Vec<String>,
     pub dns_servers: Vec<String>,
     pub vpn_interfaces: Vec<String>,
+    pub proxies: Vec<String>,
     pub wifi: Option<Wifi>,
     pub tailscale: Option<Tailscale>,
     pub speed_mbps: Option<u32>,
