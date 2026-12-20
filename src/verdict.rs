@@ -374,15 +374,23 @@ fn mtu(snapshot: &Snapshot) -> Check {
         .interface
         .as_ref()
         .is_some_and(|interface| link.vpn_interfaces.contains(interface));
-    match snapshot.extra.pmtu {
-        None => check("mtu", Status::Pass, "path MTU unknown".into()),
-        Some(pmtu) if pmtu < FULL_MTU && !tunnel => check(
-            "mtu",
-            Status::Warn,
-            format!("path MTU {pmtu} without a tunnel"),
-        ),
-        Some(pmtu) => check("mtu", Status::Pass, format!("path MTU {pmtu}")),
+    let extra = &snapshot.extra;
+    let measured: Vec<(&str, u16)> = [("path MTU", extra.pmtu), ("v6 path MTU", extra.pmtu_v6)]
+        .into_iter()
+        .filter_map(|(name, pmtu)| Some((name, pmtu?)))
+        .collect();
+    if measured.is_empty() {
+        return check("mtu", Status::Pass, "path MTU unknown".into());
     }
+    let detail = measured
+        .iter()
+        .map(|(name, pmtu)| format!("{name} {pmtu}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !tunnel && measured.iter().any(|(_, pmtu)| *pmtu < FULL_MTU) {
+        return check("mtu", Status::Warn, format!("{detail} without a tunnel"));
+    }
+    check("mtu", Status::Pass, detail)
 }
 
 fn portal(snapshot: &Snapshot) -> Option<Check> {
@@ -781,6 +789,15 @@ mod tests {
         snapshot.link.interface = Some("wg0".into());
         snapshot.link.vpn_interfaces = vec!["wg0".into()];
         assert_eq!(status(&evaluate(&snapshot), "mtu"), Status::Pass);
+
+        // PPPoE drops IPv6 to 1492 as well, while IPv4 is clamped elsewhere
+        snapshot.link.interface = Some("eth0".into());
+        snapshot.extra.pmtu = Some(1500);
+        snapshot.extra.pmtu_v6 = Some(1492);
+        assert_eq!(
+            detail_of(&evaluate(&snapshot).checks, "mtu"),
+            "path MTU 1500, v6 path MTU 1492 without a tunnel"
+        );
     }
 
     #[test]
