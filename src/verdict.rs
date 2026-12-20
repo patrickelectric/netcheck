@@ -273,7 +273,7 @@ fn connect(snapshot: &Snapshot) -> Check {
     let tcp: Vec<&EntrySnapshot> = snapshot
         .connect
         .iter()
-        .filter(|entry| entry.kind == "tcp")
+        .filter(|entry| entry.kind.starts_with("tcp"))
         .collect();
     let stalls: Vec<&str> = tcp
         .iter()
@@ -353,6 +353,28 @@ fn ipv6(snapshot: &Snapshot) -> Check {
             "ipv6",
             Status::Fail,
             "global IPv6 address but IPv6 connects fail".into(),
+        );
+    }
+    let connects = |entry: &EntrySnapshot| {
+        snapshot
+            .connect
+            .iter()
+            .any(|tcp| tcp.name == entry.name && tcp.kind == "tcp6" && loss(tcp) == Status::Pass)
+    };
+    let blackholed: Vec<&str> = snapshot
+        .connect
+        .iter()
+        .filter(|entry| entry.kind == "tls6" && loss(entry) != Status::Pass && connects(entry))
+        .map(|entry| entry.name.as_str())
+        .collect();
+    if !blackholed.is_empty() {
+        return check(
+            "ipv6",
+            Status::Fail,
+            format!(
+                "IPv6 TCP connects but TLS fails to {}, MTU blackhole",
+                blackholed.join(", ")
+            ),
         );
     }
     let delay = extra.happy_eyeballs_delay_ms.unwrap_or_default();
@@ -772,6 +794,26 @@ mod tests {
         let verdict = evaluate(&snapshot);
         assert_eq!(status(&verdict, "ipv6"), Status::Fail);
         assert!(verdict.root_cause.starts_with("IPv6 or MTU"));
+    }
+
+    #[test]
+    fn ipv6_blackhole() {
+        let mut snapshot = healthy();
+        snapshot.extra.has_global_v6 = true;
+        snapshot.extra.v4_connect_ms = Some(20.0);
+        snapshot.extra.v6_connect_ms = Some(22.0);
+        for (kind, loss_pct) in [("tcp6", 0.0), ("tls6", 100.0), ("tls", 0.0)] {
+            snapshot.connect.push(EntrySnapshot {
+                kind: kind.into(),
+                ..hop("github.com", "github.com:443", loss_pct, 30.0)
+            });
+        }
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "ipv6"), Status::Fail);
+        assert_eq!(
+            verdict.root_cause,
+            "IPv6 or MTU: IPv6 TCP connects but TLS fails to github.com, MTU blackhole"
+        );
     }
 
     #[test]
