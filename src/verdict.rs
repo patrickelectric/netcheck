@@ -20,6 +20,8 @@ pub const DNS_P95_FAIL_MS: f64 = 1000.0;
 pub const CONNECT_STALL_MS: f64 = 1000.0;
 pub const HAPPY_EYEBALLS_WARN_MS: f64 = 100.0;
 pub const FULL_MTU: u16 = 1500;
+pub const RETRY_WARN_PCT: f64 = 20.0;
+const RETRY_MIN_PACKETS: u64 = 100;
 pub const BLOAT_WARN_GRADES: [&str; 1] = ["C"];
 pub const BLOAT_FAIL_GRADES: [&str; 2] = ["D", "F"];
 const UPSTREAM_TAGS: [&str; 4] = ["modem", "isp private", "cgnat", "isp"];
@@ -119,6 +121,30 @@ fn wifi(snapshot: &Snapshot) -> Option<Check> {
         (None, None) => (Status::Pass, "signal unknown".into()),
     };
     Some(check("wifi signal", status, detail))
+}
+
+// Only what grew since the network was joined. rx_dropped also counts frames
+// of protocols nobody listens to, it says nothing about the cable
+fn interface(snapshot: &Snapshot) -> Check {
+    let link = &snapshot.link;
+    let growth = &link.counters_growth;
+    let errors = growth.rx_errors + growth.tx_errors + growth.tx_dropped;
+    let mut status = if errors > 0 {
+        Status::Warn
+    } else {
+        Status::Pass
+    };
+    let mut detail = format!(
+        "{} Mbit/s, {errors} errors and drops",
+        link.speed_mbps
+            .map_or("-".into(), |speed| speed.to_string())
+    );
+    if growth.tx_retries > 0 && growth.tx_packets >= RETRY_MIN_PACKETS {
+        let retries = growth.tx_retries as f64 * 100.0 / growth.tx_packets as f64;
+        status = status.max(level(retries, RETRY_WARN_PCT, f64::MAX));
+        detail += &format!(", wifi retries {retries:.0}%");
+    }
+    check("interface", status, detail)
 }
 
 fn public_loss(snapshot: &Snapshot) -> Option<f64> {
@@ -447,6 +473,12 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
             detail_of(checks, "wifi signal")
         );
     }
+    if status_of(checks, "interface") != Status::Pass {
+        return format!(
+            "Local cable, network card or busy Wi-Fi channel: {}",
+            detail_of(checks, "interface")
+        );
+    }
     if status_of(checks, "upstream") != Status::Pass {
         return format!(
             "ISP modem, CGNAT or upstream: {}",
@@ -512,6 +544,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     }
     let mut checks = vec![gateway(snapshot)];
     checks.extend(wifi(snapshot));
+    checks.push(interface(snapshot));
     checks.extend([
         upstream(snapshot),
         internet(snapshot),
@@ -794,6 +827,27 @@ mod tests {
         let verdict = evaluate(&snapshot);
         assert_eq!(status(&verdict, "nat"), Status::Warn);
         assert!(verdict.root_cause.starts_with("UDP or NAT"));
+    }
+
+    #[test]
+    fn interface_errors() {
+        let mut snapshot = healthy();
+        snapshot.link.speed_mbps = Some(100);
+        assert_eq!(status(&evaluate(&snapshot), "interface"), Status::Pass);
+        // Busy channel, good signal but a third of the frames sent again
+        snapshot.link.counters_growth.tx_packets = 1000;
+        snapshot.link.counters_growth.tx_retries = 300;
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "interface"), Status::Warn);
+        assert_eq!(
+            verdict.root_cause,
+            "Local cable, network card or busy Wi-Fi channel: 100 Mbit/s, 0 errors and drops, wifi retries 30%"
+        );
+        snapshot.link.counters_growth.tx_retries = 0;
+        snapshot.link.counters_growth.rx_dropped = 50;
+        assert_eq!(status(&evaluate(&snapshot), "interface"), Status::Pass);
+        snapshot.link.counters_growth.rx_errors = 3;
+        assert_eq!(status(&evaluate(&snapshot), "interface"), Status::Warn);
     }
 
     #[test]
