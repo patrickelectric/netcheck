@@ -1,4 +1,4 @@
-use crate::state::{EntrySnapshot, Snapshot, SpeedResult, Stats};
+use crate::state::{EntrySnapshot, Extra, Snapshot, SpeedResult, Stats};
 use crate::verdict::Verdict;
 
 pub fn json(snapshot: &Snapshot, verdict: &Verdict) -> serde_json::Result<String> {
@@ -14,6 +14,17 @@ pub fn upload(result: &SpeedResult) -> String {
         "n/a".into()
     } else {
         ms(result.upload_mbps)
+    }
+}
+
+pub fn portal(extra: &Extra) -> String {
+    match extra.portal_status {
+        None => "-".into(),
+        Some(204) => "none".into(),
+        Some(status) => format!(
+            "HTTP {status} {}",
+            extra.portal_location.as_deref().unwrap_or("-")
+        ),
     }
 }
 
@@ -112,14 +123,15 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
     table(&mut output, "Connect", &snapshot.connect);
 
     let extra = &snapshot.extra;
-    output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}\n",
+    output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}\n  captive portal {}\n",
         extra.has_global_v6,
         ms(extra.a_ms),
         ms(extra.aaaa_ms),
         ms(extra.v4_connect_ms),
         ms(extra.v6_connect_ms),
         ms(extra.happy_eyeballs_delay_ms),
-        extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string())
+        extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string()),
+        portal(extra)
     );
 
     let speed = &snapshot.speed;
