@@ -377,6 +377,11 @@ fn portal(snapshot: &Snapshot) -> Option<Check> {
     })
 }
 
+fn dns_hijack(snapshot: &Snapshot) -> Option<Check> {
+    let hijack = snapshot.extra.dns_hijack.clone()?;
+    Some(check("dns hijack", Status::Warn, hijack))
+}
+
 fn routes(snapshot: &Snapshot) -> Check {
     let warnings = &snapshot.link.route_warnings;
     if warnings.is_empty() {
@@ -437,6 +442,12 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
             detail_of(checks, "bufferbloat")
         );
     }
+    if status_of(checks, "dns hijack") != Status::Pass {
+        return format!(
+            "DNS hijacked by the network: {}",
+            detail_of(checks, "dns hijack")
+        );
+    }
     if status_of(checks, "dns") != Status::Pass && public_ok {
         return format!(
             "DNS layer, ICMP to public IPs is fine: {}",
@@ -481,6 +492,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     checks.extend(bufferbloat(snapshot));
     checks.extend([ipv6(snapshot), mtu(snapshot), routes(snapshot)]);
     checks.extend(portal(snapshot));
+    checks.extend(dns_hijack(snapshot));
     Verdict {
         status: checks
             .iter()
@@ -719,6 +731,19 @@ mod tests {
         assert_eq!(
             verdict.root_cause,
             "Captive portal, sign in to the network: HTTP 302 http://login.hotel.example/"
+        );
+    }
+
+    #[test]
+    fn hijacked_dns() {
+        let mut snapshot = healthy();
+        snapshot.extra.dns_hijack =
+            Some("router 192.168.10.1: cloudflare.com resolves to 192.168.10.1".into());
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "dns hijack"), Status::Warn);
+        assert_eq!(
+            verdict.root_cause,
+            "DNS hijacked by the network: router 192.168.10.1: cloudflare.com resolves to 192.168.10.1"
         );
     }
 
