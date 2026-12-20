@@ -120,6 +120,8 @@ pub struct Extra {
     pub v6_connect_ms: Option<f64>,
     pub happy_eyeballs_delay_ms: Option<f64>,
     pub pmtu: Option<u16>,
+    pub portal_status: Option<u16>,
+    pub portal_location: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]

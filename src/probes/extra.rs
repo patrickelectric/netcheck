@@ -6,6 +6,7 @@ use crate::os::{Host, Os};
 use crate::state::{self, Extra, Link};
 
 const DUAL_STACK_HOST: &str = "www.google.com";
+const PORTAL_URL: &str = "http://connectivitycheck.gstatic.com/generate_204";
 const PMTU_TARGET: &str = "1.1.1.1";
 const PMTU_MAX: u16 = 1500;
 const PMTU_MIN: u16 = 1280;
@@ -86,6 +87,22 @@ pub async fn path_mtu() -> Option<u16> {
     Some(low)
 }
 
+// Anything but a 204 is a captive portal answering in place of the real server
+async fn portal() -> Option<(u16, Option<String>)> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(TIMEOUT)
+        .build()
+        .ok()?;
+    let response = client.get(PORTAL_URL).send().await.ok()?;
+    let location = response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|location| location.to_str().ok())
+        .map(String::from);
+    Some((response.status().as_u16(), location))
+}
+
 pub async fn round(link: &Link) {
     let generation = state::with(|state| state.generation);
     let has_global_v6 = link.ipv6.iter().any(|address| link::is_global_v6(address));
@@ -101,13 +118,15 @@ pub async fn round(link: &Link) {
     let v4 = addresses.iter().find(|address| address.is_ipv4()).copied();
     let v6 = addresses.iter().find(|address| address.is_ipv6()).copied();
 
-    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu) = tokio::join!(
+    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu, portal) = tokio::join!(
         resolve_time(server, dns::TYPE_A),
         resolve_time(server, dns::TYPE_AAAA),
         connect_time(v4),
         connect_time(v6),
         path_mtu(),
+        portal(),
     );
+    let (portal_status, portal_location) = portal.unzip();
     let extra = Extra {
         has_global_v6,
         a_ms,
@@ -116,6 +135,8 @@ pub async fn round(link: &Link) {
         v6_connect_ms,
         happy_eyeballs_delay_ms: happy_eyeballs_delay(has_global_v6, v4_connect_ms, v6_connect_ms),
         pmtu,
+        portal_status,
+        portal_location: portal_location.flatten(),
     };
     if let Some(pmtu) = pmtu.filter(|pmtu| *pmtu < PMTU_MAX) {
         state::anomaly(format!("path MTU to {PMTU_TARGET} is {pmtu}"));
