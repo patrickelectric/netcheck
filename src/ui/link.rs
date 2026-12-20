@@ -73,7 +73,11 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         "path MTU to 1.1.1.1 {}",
         extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string())
     )));
-    lines.push(Line::raw(format!("captive portal {}", portal(extra))));
+    lines.push(Line::raw(format!(
+        "captive portal {}  dns hijack {}",
+        portal(extra),
+        extra.dns_hijack.as_deref().unwrap_or("none")
+    )));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
