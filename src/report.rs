@@ -123,7 +123,7 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
     table(&mut output, "Connect", &snapshot.connect);
 
     let extra = &snapshot.extra;
-    output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}\n  captive portal {}\n",
+    output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}\n  captive portal {}, dns hijack {}\n",
         extra.has_global_v6,
         ms(extra.a_ms),
         ms(extra.aaaa_ms),
@@ -131,7 +131,8 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
         ms(extra.v6_connect_ms),
         ms(extra.happy_eyeballs_delay_ms),
         extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string()),
-        portal(extra)
+        portal(extra),
+        extra.dns_hijack.as_deref().unwrap_or("none")
     );
 
     let speed = &snapshot.speed;
