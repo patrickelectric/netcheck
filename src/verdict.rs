@@ -224,6 +224,32 @@ fn internet(snapshot: &Snapshot) -> Check {
     check("internet", status, detail)
 }
 
+// --target hosts, loss to them alone points at the route or peering to them
+fn targets(snapshot: &Snapshot) -> Option<Check> {
+    let targets: Vec<&EntrySnapshot> = snapshot
+        .hops
+        .iter()
+        .filter(|hop| {
+            let name = hop.name.as_str();
+            name != "gateway" && !UPSTREAM_TAGS.contains(&name) && !PUBLIC_TAGS.contains(&name)
+        })
+        .collect();
+    let status = targets.iter().map(|hop| loss(hop)).max()?;
+    let detail = targets
+        .iter()
+        .map(|hop| {
+            format!(
+                "{} {:.0}% {}",
+                hop.name,
+                hop.last_5m.loss_pct,
+                ms(hop.last_5m.p50_ms)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(check("targets", status, detail))
+}
+
 fn failing_dns(snapshot: &Snapshot) -> Vec<&EntrySnapshot> {
     snapshot
         .dns
@@ -532,6 +558,12 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
             detail_of(checks, "internet")
         );
     }
+    if status_of(checks, "targets") != Status::Pass && public_ok {
+        return format!(
+            "Route to the targets, public IPs are fine: {}",
+            detail_of(checks, "targets")
+        );
+    }
     if status_of(checks, "bufferbloat") != Status::Pass {
         return format!(
             "Router QoS or bufferbloat: grade {}",
@@ -592,6 +624,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
         dns(snapshot),
         connect(snapshot),
     ]);
+    checks.extend(targets(snapshot));
     checks.extend(bufferbloat(snapshot));
     checks.extend([ipv6(snapshot), mtu(snapshot), routes(snapshot)]);
     checks.extend(portal(snapshot));
@@ -746,6 +779,31 @@ mod tests {
         let mut snapshot = healthy();
         set_loss(&mut snapshot, "quad9", 100.0);
         assert_eq!(status(&evaluate(&snapshot), "internet"), Status::Pass);
+    }
+
+    #[test]
+    fn custom_target() {
+        let mut snapshot = healthy();
+        snapshot
+            .hops
+            .push(hop("example.com", "93.184.215.14", 0.0, 120.0));
+        let verdict = evaluate(&snapshot);
+        assert_eq!(
+            detail_of(&verdict.checks, "targets"),
+            "example.com 0% 120.0 ms"
+        );
+        assert!(!evaluate(&healthy())
+            .checks
+            .iter()
+            .any(|check| check.name == "targets"));
+
+        set_loss(&mut snapshot, "example.com", 20.0);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "targets"), Status::Fail);
+        assert_eq!(
+            verdict.root_cause,
+            "Route to the targets, public IPs are fine: example.com 20% 20.0 ms"
+        );
     }
 
     #[test]
