@@ -120,7 +120,8 @@ pub async fn round() {
             .any(|address| link::is_global_v6(address))
     });
     let mut tasks = tokio::task::JoinSet::new();
-    for host in ENDPOINTS {
+    let custom = crate::cli::args().target.iter().map(String::as_str);
+    for host in ENDPOINTS.into_iter().chain(custom) {
         for v6 in [false, true] {
             if v6 && !has_global_v6 {
                 continue;
