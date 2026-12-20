@@ -5,12 +5,12 @@ use ratatui::widgets::{Block, List, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::unix_now;
-use crate::report::{list, ms, portal};
+use crate::report::{counters, list, ms, portal};
 use crate::state::Snapshot;
 
 pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
     let [info, anomalies] =
-        Layout::vertical([Constraint::Length(16), Constraint::Min(4)]).areas(area);
+        Layout::vertical([Constraint::Length(17), Constraint::Min(4)]).areas(area);
     let link = &snapshot.link;
     let extra = &snapshot.extra;
 
@@ -39,6 +39,7 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         )),
         None => Line::raw("wifi -"),
     });
+    lines.push(Line::raw(counters(link)));
     lines.push(match &link.tailscale {
         Some(tailscale) => Line::raw(format!(
             "tailscale {} {}  MagicDNS {}",
