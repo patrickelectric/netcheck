@@ -382,6 +382,29 @@ fn dns_hijack(snapshot: &Snapshot) -> Option<Check> {
     Some(check("dns hijack", Status::Warn, hijack))
 }
 
+// CGNAT is in the traced path, STUN only sees the address after it
+fn nat(snapshot: &Snapshot) -> Option<Check> {
+    let extra = &snapshot.extra;
+    let nat = extra.nat.as_deref()?;
+    let status = match nat {
+        "udp blocked" | "symmetric nat" => Status::Warn,
+        _ => Status::Pass,
+    };
+    let cgnat = if snapshot.hops.iter().any(|hop| hop.name == "cgnat") {
+        ", behind CGNAT"
+    } else {
+        ""
+    };
+    Some(check(
+        "nat",
+        status,
+        format!(
+            "{nat}, public {}{cgnat}",
+            extra.public_ip.as_deref().unwrap_or("-")
+        ),
+    ))
+}
+
 fn routes(snapshot: &Snapshot) -> Check {
     let warnings = &snapshot.link.route_warnings;
     if warnings.is_empty() {
@@ -462,6 +485,12 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
     if status_of(checks, "connect") != Status::Pass {
         return format!("Upstream: {}", detail_of(checks, "connect"));
     }
+    if status_of(checks, "nat") != Status::Pass {
+        return format!(
+            "UDP or NAT, QUIC and calls suffer: {}",
+            detail_of(checks, "nat")
+        );
+    }
     if status_of(checks, "routes") != Status::Pass {
         return format!("Local routing: {}", detail_of(checks, "routes"));
     }
@@ -493,6 +522,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     checks.extend([ipv6(snapshot), mtu(snapshot), routes(snapshot)]);
     checks.extend(portal(snapshot));
     checks.extend(dns_hijack(snapshot));
+    checks.extend(nat(snapshot));
     Verdict {
         status: checks
             .iter()
@@ -745,6 +775,25 @@ mod tests {
             verdict.root_cause,
             "DNS hijacked by the network: router 192.168.10.1: cloudflare.com resolves to 192.168.10.1"
         );
+    }
+
+    #[test]
+    fn nat_types() {
+        let mut snapshot = healthy();
+        snapshot.extra.nat = Some("cone nat".into());
+        snapshot.extra.public_ip = Some("203.0.113.5".into());
+        snapshot.hops.push(hop("cgnat", "100.64.0.1", 0.0, 8.0));
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "nat"), Status::Pass);
+        assert_eq!(
+            detail_of(&verdict.checks, "nat"),
+            "cone nat, public 203.0.113.5, behind CGNAT"
+        );
+
+        snapshot.extra.nat = Some("udp blocked".into());
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "nat"), Status::Warn);
+        assert!(verdict.root_cause.starts_with("UDP or NAT"));
     }
 
     #[test]
