@@ -12,6 +12,7 @@ const STUN_MAGIC: u32 = 0x2112_a442;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
 const MAPPED_ADDRESS: u16 = 0x0001;
 const PMTU_TARGET: &str = "1.1.1.1";
+const PMTU_TARGET_V6: &str = "2606:4700:4700::1111";
 const PMTU_MAX: u16 = 1500;
 const PMTU_MIN: u16 = 1280;
 // IPv4 header plus ICMP header
@@ -232,12 +233,19 @@ pub async fn round(link: &Link) {
     let v4 = addresses.iter().find(|address| address.is_ipv4()).copied();
     let v6 = addresses.iter().find(|address| address.is_ipv6()).copied();
 
-    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu, portal, dns_hijack, mapped) = tokio::join!(
+    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu, pmtu_v6, portal, dns_hijack, mapped) = tokio::join!(
         resolve_time(server, dns::TYPE_A),
         resolve_time(server, dns::TYPE_AAAA),
         connect_time(v4),
         connect_time(v6),
         path_mtu(PMTU_TARGET),
+        async {
+            if has_global_v6 {
+                path_mtu(PMTU_TARGET_V6).await
+            } else {
+                None
+            }
+        },
         portal(),
         dns::hijacked(link),
         stun_round(),
@@ -251,6 +259,7 @@ pub async fn round(link: &Link) {
         v6_connect_ms,
         happy_eyeballs_delay_ms: happy_eyeballs_delay(has_global_v6, v4_connect_ms, v6_connect_ms),
         pmtu,
+        pmtu_v6,
         portal_status,
         portal_location: portal_location.flatten(),
         dns_hijack,
@@ -261,8 +270,10 @@ pub async fn round(link: &Link) {
             .next()
             .map(|mapped| mapped.ip().to_string()),
     };
-    if let Some(pmtu) = pmtu.filter(|pmtu| *pmtu < PMTU_MAX) {
-        state::anomaly(format!("path MTU to {PMTU_TARGET} is {pmtu}"));
+    for (target, pmtu) in [(PMTU_TARGET, pmtu), (PMTU_TARGET_V6, pmtu_v6)] {
+        if let Some(pmtu) = pmtu.filter(|pmtu| *pmtu < PMTU_MAX) {
+            state::anomaly(format!("path MTU to {target} is {pmtu}"));
+        }
     }
     // A round takes seconds, the network may have changed meanwhile
     state::with(|state| {
