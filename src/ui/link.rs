@@ -75,8 +75,9 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         ms(extra.happy_eyeballs_delay_ms)
     )));
     lines.push(Line::raw(format!(
-        "path MTU to 1.1.1.1 {}",
-        extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string())
+        "path MTU to 1.1.1.1 {}  to 2606:4700:4700::1111 {}",
+        extra.pmtu.map_or("-".into(), |pmtu| pmtu.to_string()),
+        extra.pmtu_v6.map_or("-".into(), |pmtu| pmtu.to_string())
     )));
     lines.push(Line::raw(format!(
         "captive portal {}  dns hijack {}",
