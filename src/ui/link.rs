@@ -49,7 +49,11 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         )),
         None => Line::raw("tailscale -"),
     });
-    lines.push(Line::raw(format!("vpn  {}", list(&link.vpn_interfaces))));
+    lines.push(Line::raw(format!(
+        "vpn  {}  proxy {}",
+        list(&link.vpn_interfaces),
+        list(&link.proxies)
+    )));
     lines.push(if link.route_warnings.is_empty() {
         Line::styled("routes ok", Style::default().fg(Color::Green))
     } else {
