@@ -28,16 +28,16 @@ impl Os for Windows {
         args(["-n", "1", "-w", &wait, target])
     }
 
-    fn ping_unfragmented(target: &str, size: u16) -> Vec<String> {
-        args([
-            "-n",
-            "1",
-            "-w",
-            "1000",
-            "-f",
-            "-l",
-            &size.to_string(),
-            target,
-        ])
+    // -f is IPv4 only, IPv6 routers never fragment anyway
+    fn ping_unfragmented(target: &str, size: u16) -> (&'static str, Vec<String>) {
+        let size = size.to_string();
+        if target.contains(':') {
+            return (
+                "ping",
+                args(["-6", "-n", "1", "-w", "1000", "-l", &size, target]),
+            );
+        }
+        let args = args(["-n", "1", "-w", "1000", "-f", "-l", &size, target]);
+        ("ping", args)
     }
 }

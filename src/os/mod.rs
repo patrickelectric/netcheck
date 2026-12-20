@@ -28,8 +28,9 @@ pub trait Os {
     fn trace(target: &str, max_hops: u8) -> (&'static str, Vec<String>);
     // ping arguments for one echo to target that waits at most timeout
     fn ping(target: &str, timeout: Duration) -> Vec<String>;
-    // ping arguments for one echo with size bytes of payload and fragmenting forbidden
-    fn ping_unfragmented(target: &str, size: u16) -> Vec<String>;
+    // Program and arguments for one echo with size bytes of payload and fragmenting
+    // forbidden, target is an IPv4 or IPv6 address
+    fn ping_unfragmented(target: &str, size: u16) -> (&'static str, Vec<String>);
 }
 
 fn args<const N: usize>(args: [&str; N]) -> Vec<String> {

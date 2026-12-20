@@ -27,8 +27,10 @@ impl Os for Linux {
         args(["-c", "1", "-W", &wait, target])
     }
 
-    fn ping_unfragmented(target: &str, size: u16) -> Vec<String> {
-        args([
+    fn ping_unfragmented(target: &str, size: u16) -> (&'static str, Vec<String>) {
+        let family = if target.contains(':') { "-6" } else { "-4" };
+        let args = args([
+            family,
             "-c",
             "1",
             "-W",
@@ -38,6 +40,7 @@ impl Os for Linux {
             "-s",
             &size.to_string(),
             target,
-        ])
+        ]);
+        ("ping", args)
     }
 }

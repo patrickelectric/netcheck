@@ -16,6 +16,8 @@ const PMTU_MAX: u16 = 1500;
 const PMTU_MIN: u16 = 1280;
 // IPv4 header plus ICMP header
 const PMTU_OVERHEAD: u16 = 28;
+// IPv6 header plus ICMPv6 header
+const PMTU_OVERHEAD_V6: u16 = 48;
 const PMTU_TRIES: usize = 3;
 // RFC 8305 connection attempt delay
 const HAPPY_EYEBALLS_DELAY_MS: f64 = 250.0;
@@ -59,30 +61,44 @@ async fn connect_time(address: Option<SocketAddr>) -> Option<f64> {
     Some(elapsed_ms(start))
 }
 
-async fn fits(mtu: u16) -> bool {
-    let args = Host::ping_unfragmented(PMTU_TARGET, mtu - PMTU_OVERHEAD);
+async fn fits(target: &str, mtu: u16) -> bool {
+    let overhead = if target.contains(':') {
+        PMTU_OVERHEAD_V6
+    } else {
+        PMTU_OVERHEAD
+    };
+    let (program, args) = Host::ping_unfragmented(target, mtu - overhead);
     // Lost replies are not a size problem, retry before calling it too big.
-    // Only a reply carries a TTL, Windows ping can exit 0 on "needs to be fragmented"
+    // Only a reply carries a TTL, hop limit or time, Windows ping can exit 0 on
+    // "needs to be fragmented" and macOS ping6 has no timeout of its own
     for _ in 0..PMTU_TRIES {
-        let output = command("ping", &args).await.unwrap_or_default();
-        if output.to_ascii_lowercase().contains("ttl=") {
+        let output = tokio::time::timeout(TIMEOUT, command(program, &args))
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if ["ttl=", "hlim=", "time=", "time<"]
+            .iter()
+            .any(|reply| output.contains(reply))
+        {
             return true;
         }
     }
     false
 }
 
-pub async fn path_mtu() -> Option<u16> {
-    if fits(PMTU_MAX).await {
+pub async fn path_mtu(target: &str) -> Option<u16> {
+    if fits(target, PMTU_MAX).await {
         return Some(PMTU_MAX);
     }
-    if !fits(PMTU_MIN).await {
+    if !fits(target, PMTU_MIN).await {
         return None;
     }
     let (mut low, mut high) = (PMTU_MIN, PMTU_MAX);
     while high - low > 1 {
         let middle = (low + high) / 2;
-        if fits(middle).await {
+        if fits(target, middle).await {
             low = middle;
         } else {
             high = middle;
@@ -221,7 +237,7 @@ pub async fn round(link: &Link) {
         resolve_time(server, dns::TYPE_AAAA),
         connect_time(v4),
         connect_time(v6),
-        path_mtu(),
+        path_mtu(PMTU_TARGET),
         portal(),
         dns::hijacked(link),
         stun_round(),
