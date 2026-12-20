@@ -124,8 +124,9 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
         );
     }
     output += &format!(
-        "  vpn {}, route warnings {}\n",
+        "  vpn {}, proxy {}, route warnings {}\n",
         list(&link.vpn_interfaces),
+        list(&link.proxies),
         list(&link.route_warnings)
     );
 
