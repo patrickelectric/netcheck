@@ -1,3 +1,5 @@
+use std::net::Ipv6Addr;
+
 use serde::Serialize;
 
 use crate::probes::speed::worst_grade;
@@ -294,6 +296,42 @@ fn dns(snapshot: &Snapshot) -> Check {
         format!("errors: {}", list.join(", "))
     };
     check("dns", errors.max(slow), detail)
+}
+
+// IPv4 resolvers answering while the IPv6 ones do not is the IPv6 path, not DNS
+fn dns_ipv6(snapshot: &Snapshot) -> Option<Check> {
+    let (v6, v4): (Vec<&EntrySnapshot>, Vec<&EntrySnapshot>) = snapshot
+        .dns
+        .iter()
+        .filter(|entry| entry.last_5m.samples > 0)
+        .partition(|entry| entry.address.parse::<Ipv6Addr>().is_ok());
+    let v4_works = v4
+        .iter()
+        .any(|entry| entry.last_5m.loss_pct < DNS_ERROR_WARN_PCT);
+    if !snapshot.extra.has_global_v6 || v6.is_empty() || !v4_works {
+        return None;
+    }
+    let failing: Vec<String> = v6
+        .iter()
+        .filter(|entry| entry.last_5m.loss_pct >= DNS_ERROR_WARN_PCT)
+        .map(|entry| {
+            format!(
+                "{}/{} {:.0}%",
+                entry.name, entry.kind, entry.last_5m.loss_pct
+            )
+        })
+        .collect();
+    let status = match failing.len() {
+        0 => Status::Pass,
+        count if count == v6.len() => Status::Fail,
+        _ => Status::Warn,
+    };
+    let detail = if failing.is_empty() {
+        format!("{} IPv6 resolver/transport pairs answer", v6.len())
+    } else {
+        format!("errors: {}", failing.join(", "))
+    };
+    Some(check("dns ipv6", status, detail))
 }
 
 fn connect(snapshot: &Snapshot) -> Check {
@@ -639,6 +677,12 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
             detail_of(checks, "dns hijack")
         );
     }
+    if status_of(checks, "dns ipv6") != Status::Pass {
+        return format!(
+            "IPv6 DNS fails, IPv4 DNS works: {}",
+            detail_of(checks, "dns ipv6")
+        );
+    }
     if status_of(checks, "dns") != Status::Pass && public_ok {
         return format!(
             "DNS layer, ICMP to public IPs is fine: {}",
@@ -696,6 +740,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
         dns(snapshot),
         connect(snapshot),
     ]);
+    checks.extend(dns_ipv6(snapshot));
     checks.extend(targets(snapshot));
     checks.extend(bufferbloat(snapshot));
     checks.extend([ipv6(snapshot), mtu(snapshot), routes(snapshot)]);
@@ -1122,6 +1167,52 @@ mod tests {
             detail_of(&verdict.checks, "quic"),
             "UDP/443 answers in 18.0 ms"
         );
+    }
+
+    #[test]
+    fn ipv6_dns() {
+        let resolver = |name: &str, address: &str, error_pct: f64| EntrySnapshot {
+            address: address.into(),
+            ..dns(name, "udp", error_pct)
+        };
+        let mut snapshot = healthy();
+        snapshot.dns = vec![
+            resolver("cloudflare", "1.1.1.1", 0.0),
+            resolver("cloudflare", "2606:4700:4700::1111", 100.0),
+            resolver("google", "2001:4860:4860::8888", 0.0),
+        ];
+        // IPv6 resolvers are only asked with a global address
+        assert!(evaluate(&snapshot)
+            .checks
+            .iter()
+            .all(|check| check.name != "dns ipv6"));
+
+        snapshot.extra.has_global_v6 = true;
+        snapshot.extra.v6_connect_ms = Some(20.0);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "dns ipv6"), Status::Warn);
+        assert_eq!(
+            verdict.root_cause,
+            "IPv6 DNS fails, IPv4 DNS works: errors: cloudflare/udp 100%"
+        );
+
+        snapshot.dns[2] = resolver("google", "2001:4860:4860::8888", 100.0);
+        assert_eq!(status(&evaluate(&snapshot), "dns ipv6"), Status::Fail);
+
+        // Nothing answers, that is DNS itself and not IPv6
+        snapshot.dns[0] = resolver("cloudflare", "1.1.1.1", 100.0);
+        assert!(evaluate(&snapshot)
+            .checks
+            .iter()
+            .all(|check| check.name != "dns ipv6"));
+
+        snapshot.dns = vec![
+            resolver("cloudflare", "1.1.1.1", 0.0),
+            resolver("google", "2001:4860:4860::8888", 0.0),
+        ];
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "dns ipv6"), Status::Pass);
+        assert_eq!(verdict.root_cause, "No problem found");
     }
 
     #[test]
