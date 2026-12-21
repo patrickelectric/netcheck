@@ -3,7 +3,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
+use tokio_rustls::rustls::{
+    self, pki_types::ServerName, CertificateError, ClientConfig, RootCertStore,
+};
 use tokio_rustls::TlsConnector;
 
 use super::{elapsed_ms, link};
@@ -32,6 +34,21 @@ pub fn tls() -> TlsConnector {
         )
     });
     TlsConnector::from(config.clone())
+}
+
+// webpki-roots only has the public CAs, a proxy or antivirus re-signing TLS
+// with its own CA shows up as an untrusted certificate
+pub fn tls_error(error: &std::io::Error) -> Option<&'static str> {
+    match error.get_ref()?.downcast_ref::<rustls::Error>()? {
+        rustls::Error::InvalidCertificate(
+            CertificateError::Expired
+            | CertificateError::ExpiredContext { .. }
+            | CertificateError::NotValidYet
+            | CertificateError::NotValidYetContext { .. },
+        ) => Some("certificate expired or not yet valid"),
+        rustls::Error::InvalidCertificate(_) => Some("untrusted certificate"),
+        _ => None,
+    }
 }
 
 // IPv6 rows end in 6, a TLS stall there with TCP fine is a PMTU blackhole
@@ -76,11 +93,18 @@ async fn probe(host: &'static str, v6: bool) {
     let tls_ms = match (stream, ServerName::try_from(host)) {
         (Some(stream), Ok(name)) => {
             let start = Instant::now();
-            tokio::time::timeout(TIMEOUT, tls().connect(name, stream))
-                .await
+            let result = tokio::time::timeout(TIMEOUT, tls().connect(name, stream)).await;
+            let error = result
+                .as_ref()
                 .ok()
-                .and_then(Result::ok)
-                .map(|_| elapsed_ms(start))
+                .and_then(|result| result.as_ref().err())
+                .and_then(tls_error);
+            let key = format!("{host}{family}");
+            state::with(|state| match error {
+                Some(error) => state.tls_errors.insert(key, error),
+                None => state.tls_errors.remove(&key),
+            });
+            result.ok().and_then(Result::ok).map(|_| elapsed_ms(start))
         }
         _ => None,
     };
@@ -141,5 +165,39 @@ pub async fn run() {
             round().await;
         }
         tokio::time::sleep(INTERVAL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn tls_errors() {
+        let tls = |error: CertificateError| {
+            tls_error(&Error::new(
+                ErrorKind::InvalidData,
+                rustls::Error::InvalidCertificate(error),
+            ))
+        };
+        for error in [
+            CertificateError::UnknownIssuer,
+            CertificateError::BadSignature,
+            CertificateError::NotValidForName,
+        ] {
+            assert_eq!(tls(error), Some("untrusted certificate"));
+        }
+        for error in [CertificateError::Expired, CertificateError::NotValidYet] {
+            assert_eq!(tls(error), Some("certificate expired or not yet valid"));
+        }
+        assert_eq!(
+            tls_error(&Error::new(
+                ErrorKind::InvalidData,
+                rustls::Error::HandshakeNotComplete
+            )),
+            None
+        );
+        assert_eq!(tls_error(&Error::from(ErrorKind::ConnectionReset)), None);
     }
 }

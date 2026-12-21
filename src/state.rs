@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -187,6 +187,7 @@ pub struct Snapshot {
     pub connect: Vec<EntrySnapshot>,
     pub speed: Speed,
     pub extra: Extra,
+    pub tls_errors: BTreeMap<String, &'static str>,
     pub anomalies: Vec<Anomaly>,
 }
 
@@ -204,6 +205,8 @@ pub struct State {
     pub link: Link,
     pub speed: Speed,
     pub extra: Extra,
+    // Why the last TLS handshake to a host failed, only certificate errors
+    pub tls_errors: BTreeMap<String, &'static str>,
     pub targets: Vec<(String, IpAddr)>,
     // Bumped on every network change, a hop trace started before it is stale
     pub generation: u64,
@@ -279,6 +282,7 @@ impl State {
             self.dns.clear();
             self.connect.clear();
             self.extra = Extra::default();
+            self.tls_errors.clear();
             // Gateway and public targets right away, the trace fills in the rest
             let gateway = link
                 .gateway
@@ -430,6 +434,7 @@ pub fn snapshot() -> Snapshot {
             .collect(),
         speed: state.speed.clone(),
         extra: state.extra.clone(),
+        tls_errors: state.tls_errors.clone(),
         anomalies: state
             .anomalies
             .iter()
