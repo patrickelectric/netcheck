@@ -88,9 +88,10 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
             .map_or("-".into(), |skew| skew.to_string())
     )));
     lines.push(Line::raw(format!(
-        "nat {}  public ip {}",
+        "nat {}  public ip {}  quic {} ms",
         extra.nat.as_deref().unwrap_or("-"),
-        extra.public_ip.as_deref().unwrap_or("-")
+        extra.public_ip.as_deref().unwrap_or("-"),
+        ms(extra.quic_ms)
     )));
     lines.push(Line::raw(format!("tls errors {}", tls_errors(snapshot))));
     frame.render_widget(
