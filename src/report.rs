@@ -28,6 +28,15 @@ pub fn portal(extra: &Extra) -> String {
     }
 }
 
+pub fn tls_errors(snapshot: &Snapshot) -> String {
+    let errors: Vec<String> = snapshot
+        .tls_errors
+        .iter()
+        .map(|(host, error)| format!("{host} {error}"))
+        .collect();
+    list(&errors)
+}
+
 pub fn counters(link: &Link) -> String {
     let growth = &link.counters_growth;
     format!(
@@ -137,6 +146,7 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
     );
     table(&mut output, "DNS", &snapshot.dns);
     table(&mut output, "Connect", &snapshot.connect);
+    output += &format!("  tls errors {}\n", tls_errors(snapshot));
 
     let extra = &snapshot.extra;
     output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}, v6 {}\n  captive portal {}, dns hijack {}, clock skew {} s\n  nat {}, public ip {}\n",
