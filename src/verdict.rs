@@ -488,6 +488,24 @@ fn nat(snapshot: &Snapshot) -> Option<Check> {
     ))
 }
 
+// Browsers fall back to TCP when UDP/443 is dropped, slower to start on every site
+fn quic(snapshot: &Snapshot) -> Option<Check> {
+    let extra = &snapshot.extra;
+    match (extra.quic_ms, extra.v4_connect_ms) {
+        (Some(quic), _) => Some(check(
+            "quic",
+            Status::Pass,
+            format!("UDP/443 answers in {}", ms(Some(quic))),
+        )),
+        (None, Some(_)) => Some(check(
+            "quic",
+            Status::Warn,
+            "UDP/443 blocked, TCP/443 works".into(),
+        )),
+        (None, None) => None,
+    }
+}
+
 fn vpn(snapshot: &Snapshot) -> Option<Check> {
     let link = &snapshot.link;
     let active: Vec<String> = link
@@ -635,6 +653,12 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
     if status_of(checks, "connect") != Status::Pass {
         return format!("Upstream: {}", detail_of(checks, "connect"));
     }
+    if status_of(checks, "quic") != Status::Pass {
+        return format!(
+            "QUIC blocked, browsers fall back to TCP: {}",
+            detail_of(checks, "quic")
+        );
+    }
     if status_of(checks, "nat") != Status::Pass {
         return format!(
             "UDP or NAT, QUIC and calls suffer: {}",
@@ -678,6 +702,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     checks.extend(portal(snapshot));
     checks.extend(dns_hijack(snapshot));
     checks.extend(nat(snapshot));
+    checks.extend(quic(snapshot));
     checks.extend(clock(snapshot));
     checks.extend(tls(snapshot));
     checks.extend(vpn(snapshot));
@@ -1072,6 +1097,30 @@ mod tests {
         assert_eq!(
             evaluate(&snapshot).root_cause,
             "System clock is wrong, certificates look expired: 90000 s behind the HTTP Date"
+        );
+    }
+
+    #[test]
+    fn quic_blocked() {
+        let mut snapshot = healthy();
+        assert!(evaluate(&snapshot)
+            .checks
+            .iter()
+            .all(|check| check.name != "quic"));
+        snapshot.extra.v4_connect_ms = Some(20.0);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "quic"), Status::Warn);
+        assert_eq!(
+            verdict.root_cause,
+            "QUIC blocked, browsers fall back to TCP: UDP/443 blocked, TCP/443 works"
+        );
+
+        snapshot.extra.quic_ms = Some(18.0);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "quic"), Status::Pass);
+        assert_eq!(
+            detail_of(&verdict.checks, "quic"),
+            "UDP/443 answers in 18.0 ms"
         );
     }
 
