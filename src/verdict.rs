@@ -20,6 +20,7 @@ pub const DNS_P95_FAIL_MS: f64 = 1000.0;
 pub const CONNECT_STALL_MS: f64 = 1000.0;
 pub const HAPPY_EYEBALLS_WARN_MS: f64 = 100.0;
 pub const FULL_MTU: u16 = 1500;
+pub const CLOCK_SKEW_WARN_SECS: f64 = 300.0;
 pub const RETRY_WARN_PCT: f64 = 20.0;
 const RETRY_MIN_PACKETS: u64 = 100;
 pub const BLOAT_WARN_GRADES: [&str; 1] = ["C"];
@@ -498,6 +499,17 @@ fn vpn(snapshot: &Snapshot) -> Option<Check> {
     (!active.is_empty()).then(|| check("vpn/proxy", Status::Pass, active.join(", ")))
 }
 
+// Minutes off break TOTP and Kerberos, days off make every certificate look expired
+fn clock(snapshot: &Snapshot) -> Option<Check> {
+    let skew = snapshot.extra.clock_skew_secs?;
+    let side = if skew < 0 { "behind" } else { "ahead of" };
+    Some(check(
+        "clock",
+        level(skew.abs() as f64, CLOCK_SKEW_WARN_SECS, f64::MAX),
+        format!("{} s {side} the HTTP Date", skew.abs()),
+    ))
+}
+
 fn routes(snapshot: &Snapshot) -> Check {
     let warnings = &snapshot.link.route_warnings;
     if warnings.is_empty() {
@@ -596,6 +608,9 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
             detail_of(checks, "nat")
         );
     }
+    if status_of(checks, "clock") != Status::Pass {
+        return format!("System clock is wrong: {}", detail_of(checks, "clock"));
+    }
     if status_of(checks, "routes") != Status::Pass {
         return format!("Local routing: {}", detail_of(checks, "routes"));
     }
@@ -630,6 +645,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     checks.extend(portal(snapshot));
     checks.extend(dns_hijack(snapshot));
     checks.extend(nat(snapshot));
+    checks.extend(clock(snapshot));
     checks.extend(vpn(snapshot));
     let mut root_cause = root_cause(snapshot, &checks);
     // Latency and DNS go through the tunnel or proxy, not straight to the ISP
@@ -962,6 +978,27 @@ mod tests {
         let verdict = evaluate(&snapshot);
         assert_eq!(status(&verdict, "nat"), Status::Warn);
         assert!(verdict.root_cause.starts_with("UDP or NAT"));
+    }
+
+    #[test]
+    fn clock_skew() {
+        let mut snapshot = healthy();
+        assert_eq!(status(&evaluate(&snapshot), "clock"), Status::Pass);
+        snapshot.extra.clock_skew_secs = Some(-299);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "clock"), Status::Pass);
+        assert_eq!(
+            detail_of(&verdict.checks, "clock"),
+            "299 s behind the HTTP Date"
+        );
+
+        snapshot.extra.clock_skew_secs = Some(3600);
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "clock"), Status::Warn);
+        assert_eq!(
+            verdict.root_cause,
+            "System clock is wrong: 3600 s ahead of the HTTP Date"
+        );
     }
 
     #[test]
