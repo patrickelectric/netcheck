@@ -153,6 +153,8 @@ pub struct Extra {
     pub pmtu_v6: Option<u16>,
     pub portal_status: Option<u16>,
     pub portal_location: Option<String>,
+    // Local clock minus the HTTP Date of the portal check, plain HTTP still works with a wrong clock
+    pub clock_skew_secs: Option<i64>,
     pub dns_hijack: Option<String>,
     pub nat: Option<String>,
     pub public_ip: Option<String>,

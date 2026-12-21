@@ -1,5 +1,5 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{command, dns, elapsed_ms, link};
 use crate::os::{Host, Os};
@@ -22,6 +22,9 @@ const PMTU_OVERHEAD_V6: u16 = 48;
 const PMTU_TRIES: usize = 3;
 // RFC 8305 connection attempt delay
 const HAPPY_EYEBALLS_DELAY_MS: f64 = 250.0;
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 const TIMEOUT: Duration = Duration::from_secs(3);
 const INTERVAL: Duration = Duration::from_secs(60);
 
@@ -108,8 +111,54 @@ pub async fn path_mtu(target: &str) -> Option<u16> {
     Some(low)
 }
 
+// RFC 7231 IMF-fixdate, "Sun, 06 Nov 1994 08:49:37 GMT", as unix seconds
+pub fn http_date(date: &str) -> Option<i64> {
+    let [_, day, month, year, time, "GMT"] = date.split_whitespace().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let month = MONTHS.iter().position(|name| *name == month)? as i64 + 1;
+    let day: i64 = day.parse().ok()?;
+    let year: i64 = year.parse().ok()?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = [
+        31,
+        28 + i64::from(leap),
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut time = time.split(':').map(|part| part.parse::<i64>().ok());
+    let (Some(Some(hour)), Some(Some(minute)), Some(Some(second)), None) =
+        (time.next(), time.next(), time.next(), time.next())
+    else {
+        return None;
+    };
+    if !(1..=days_in_month[month as usize - 1]).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..61).contains(&second)
+    {
+        return None;
+    }
+    // Days since 1970, days_from_civil from Howard Hinnant
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
 // Anything but a 204 is a captive portal answering in place of the real server
-async fn portal() -> Option<(u16, Option<String>)> {
+async fn portal() -> Option<(u16, Option<String>, Option<i64>)> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
@@ -121,7 +170,13 @@ async fn portal() -> Option<(u16, Option<String>)> {
         .get(reqwest::header::LOCATION)
         .and_then(|location| location.to_str().ok())
         .map(String::from);
-    Some((response.status().as_u16(), location))
+    let local = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+    let skew = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|date| http_date(date.to_str().ok()?))
+        .map(|remote| local - remote);
+    Some((response.status().as_u16(), location, skew))
 }
 
 // RFC 5389 binding request, no attributes
@@ -250,7 +305,10 @@ pub async fn round(link: &Link) {
         dns::hijacked(link),
         stun_round(),
     );
-    let (portal_status, portal_location) = portal.unzip();
+    let (portal_status, portal_location, clock_skew_secs) = match portal {
+        Some((status, location, skew)) => (Some(status), location, skew),
+        None => (None, None, None),
+    };
     let extra = Extra {
         has_global_v6,
         a_ms,
@@ -261,7 +319,8 @@ pub async fn round(link: &Link) {
         pmtu,
         pmtu_v6,
         portal_status,
-        portal_location: portal_location.flatten(),
+        portal_location,
+        clock_skew_secs,
         dns_hijack,
         nat: nat(&mapped, &link.ipv4, v4_connect_ms.is_some()),
         public_ip: mapped
@@ -345,6 +404,37 @@ mod tests {
         assert_eq!(nat(&[a, None], &local, true).as_deref(), Some("nat"));
         let public = ["203.0.113.5/24".to_string()];
         assert_eq!(nat(&[a, b], &public, true).as_deref(), Some("no nat"));
+    }
+
+    #[test]
+    fn imf_fixdate() {
+        assert_eq!(http_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(
+            http_date("Sun, 06 Nov 1994 08:49:37 GMT"),
+            Some(784_111_777)
+        );
+        assert_eq!(
+            http_date("Sun, 20 Dec 2026 21:56:00 GMT"),
+            Some(1_797_803_760)
+        );
+        // Leap years, 2000 is one and 2100 is not
+        assert_eq!(
+            http_date("Tue, 29 Feb 2000 12:00:00 GMT"),
+            Some(951_825_600)
+        );
+        assert_eq!(
+            http_date("Tue, 29 Feb 2028 00:00:00 GMT"),
+            Some(1_835_395_200)
+        );
+        assert_eq!(http_date("Sat, 29 Feb 2026 00:00:00 GMT"), None);
+        assert_eq!(http_date("Mon, 29 Feb 2100 00:00:00 GMT"), None);
+        assert_eq!(http_date("Sun, 20 Dec 2026 21:56:00 UTC"), None);
+        assert_eq!(http_date("Sun, 32 Dec 2026 21:56:00 GMT"), None);
+        assert_eq!(http_date("Sun, 20 Foo 2026 21:56:00 GMT"), None);
+        assert_eq!(http_date("Sun, 20 Dec 2026 24:00:00 GMT"), None);
+        assert_eq!(http_date("Sun, 20 Dec 2026 21:56 GMT"), None);
+        assert_eq!(http_date("Sunday, 20-Dec-26 21:56:00 GMT"), None);
+        assert_eq!(http_date(""), None);
     }
 
     #[test]
