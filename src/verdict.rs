@@ -499,6 +499,23 @@ fn vpn(snapshot: &Snapshot) -> Option<Check> {
     (!active.is_empty()).then(|| check("vpn/proxy", Status::Pass, active.join(", ")))
 }
 
+// TCP connected and something on the way answered with its own certificate
+fn tls(snapshot: &Snapshot) -> Option<Check> {
+    if snapshot.tls_errors.is_empty() {
+        return snapshot
+            .connect
+            .iter()
+            .any(|entry| entry.kind.starts_with("tls") && entry.last_5m.samples > 0)
+            .then(|| check("tls", Status::Pass, "certificates trusted".into()));
+    }
+    let errors: Vec<String> = snapshot
+        .tls_errors
+        .iter()
+        .map(|(host, error)| format!("{error} from {host}"))
+        .collect();
+    Some(check("tls", Status::Fail, errors.join(", ")))
+}
+
 // Minutes off break TOTP and Kerberos, days off make every certificate look expired
 fn clock(snapshot: &Snapshot) -> Option<Check> {
     let skew = snapshot.extra.clock_skew_secs?;
@@ -541,6 +558,22 @@ fn root_cause(snapshot: &Snapshot, checks: &[Check]) -> String {
         return format!(
             "Captive portal, sign in to the network: {}",
             detail_of(checks, "portal")
+        );
+    }
+    if status_of(checks, "tls") != Status::Pass {
+        let expired = snapshot
+            .tls_errors
+            .values()
+            .any(|error| *error != "untrusted certificate");
+        if expired && status_of(checks, "clock") != Status::Pass {
+            return format!(
+                "System clock is wrong, certificates look expired: {}",
+                detail_of(checks, "clock")
+            );
+        }
+        return format!(
+            "TLS certificates rejected, a proxy or antivirus may intercept TLS: {}",
+            detail_of(checks, "tls")
         );
     }
     if status_of(checks, "gateway") != Status::Pass
@@ -646,6 +679,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Verdict {
     checks.extend(dns_hijack(snapshot));
     checks.extend(nat(snapshot));
     checks.extend(clock(snapshot));
+    checks.extend(tls(snapshot));
     checks.extend(vpn(snapshot));
     let mut root_cause = root_cause(snapshot, &checks);
     // Latency and DNS go through the tunnel or proxy, not straight to the ISP
@@ -998,6 +1032,46 @@ mod tests {
         assert_eq!(
             verdict.root_cause,
             "System clock is wrong: 3600 s ahead of the HTTP Date"
+        );
+    }
+
+    #[test]
+    fn tls_interception() {
+        let mut snapshot = healthy();
+        assert!(evaluate(&snapshot)
+            .checks
+            .iter()
+            .all(|check| check.name != "tls"));
+        snapshot.connect.push(dns("github.com", "tls", 0.0));
+        assert_eq!(status(&evaluate(&snapshot), "tls"), Status::Pass);
+
+        snapshot
+            .tls_errors
+            .insert("github.com".into(), "untrusted certificate");
+        let verdict = evaluate(&snapshot);
+        assert_eq!(status(&verdict, "tls"), Status::Fail);
+        assert_eq!(
+            verdict.root_cause,
+            "TLS certificates rejected, a proxy or antivirus may intercept TLS: untrusted certificate from github.com"
+        );
+
+        // The portal answers for everything, its certificate is not an interception
+        snapshot.extra.portal_status = Some(302);
+        assert!(evaluate(&snapshot).root_cause.starts_with("Captive portal"));
+        snapshot.extra.portal_status = Some(204);
+
+        // An untrusted certificate is not the clock even when it is off
+        snapshot.extra.clock_skew_secs = Some(-90_000);
+        assert!(evaluate(&snapshot)
+            .root_cause
+            .starts_with("TLS certificates"));
+        snapshot.tls_errors.insert(
+            "www.google.com".into(),
+            "certificate expired or not yet valid",
+        );
+        assert_eq!(
+            evaluate(&snapshot).root_cause,
+            "System clock is wrong, certificates look expired: 90000 s behind the HTTP Date"
         );
     }
 
