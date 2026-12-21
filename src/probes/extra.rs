@@ -11,6 +11,11 @@ const STUN_SERVERS: [&str; 2] = ["stun.cloudflare.com:3478", "stun.l.google.com:
 const STUN_MAGIC: u32 = 0x2112_a442;
 const XOR_MAPPED_ADDRESS: u16 = 0x0020;
 const MAPPED_ADDRESS: u16 = 0x0001;
+const QUIC_SERVERS: [&str; 2] = ["1.1.1.1:443", "8.8.8.8:443"];
+// RFC 9000 reserves versions like 0x?a?a?a?a to force a version negotiation
+const QUIC_VERSION: u32 = 0x0a0a_0a0a;
+// Smallest datagram a client may open with, servers ignore anything shorter
+const QUIC_SIZE: usize = 1200;
 const PMTU_TARGET: &str = "1.1.1.1";
 const PMTU_TARGET_V6: &str = "2606:4700:4700::1111";
 const PMTU_MAX: u16 = 1500;
@@ -262,6 +267,55 @@ pub fn nat(mapped: &[Option<SocketAddr>], local: &[String], tcp_works: bool) -> 
     }
 }
 
+// Long header Initial with a version nobody speaks, no handshake needed to get an answer
+pub fn quic_request(dcid: [u8; 8], scid: [u8; 8]) -> Vec<u8> {
+    let mut packet = vec![0xc0];
+    packet.extend(QUIC_VERSION.to_be_bytes());
+    packet.push(8);
+    packet.extend(dcid);
+    packet.push(8);
+    packet.extend(scid);
+    packet.resize(QUIC_SIZE, 0);
+    packet
+}
+
+// Version negotiation is a long header with version 0 and the connection IDs swapped
+pub fn quic_negotiation(reply: &[u8], dcid: [u8; 8], scid: [u8; 8]) -> bool {
+    reply.first().is_some_and(|byte| byte & 0x80 != 0)
+        && reply.get(1..5) == Some(&[0; 4][..])
+        && reply.get(5) == Some(&8)
+        && reply.get(6..14) == Some(&scid[..])
+        && reply.get(14) == Some(&8)
+        && reply.get(15..23) == Some(&dcid[..])
+}
+
+async fn quic(server: &str) -> Option<f64> {
+    let socket = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    socket.connect(server).await.ok()?;
+    let (dcid, scid) = (dns::random().to_be_bytes(), dns::random().to_be_bytes());
+    let start = Instant::now();
+    socket.send(&quic_request(dcid, scid)).await.ok()?;
+    let mut buffer = [0; 1500];
+    let reply = async {
+        loop {
+            let size = socket.recv(&mut buffer).await.ok()?;
+            if quic_negotiation(&buffer[..size], dcid, scid) {
+                return Some(elapsed_ms(start));
+            }
+        }
+    };
+    tokio::time::timeout(TIMEOUT, reply).await.ok()?
+}
+
+async fn quic_round() -> Option<f64> {
+    for server in QUIC_SERVERS {
+        if let Some(ms) = quic(server).await {
+            return Some(ms);
+        }
+    }
+    None
+}
+
 async fn stun_round() -> Vec<Option<SocketAddr>> {
     let Ok(socket) = tokio::net::UdpSocket::bind("0.0.0.0:0").await else {
         return Vec::new();
@@ -288,7 +342,18 @@ pub async fn round(link: &Link) {
     let v4 = addresses.iter().find(|address| address.is_ipv4()).copied();
     let v6 = addresses.iter().find(|address| address.is_ipv6()).copied();
 
-    let (a_ms, aaaa_ms, v4_connect_ms, v6_connect_ms, pmtu, pmtu_v6, portal, dns_hijack, mapped) = tokio::join!(
+    let (
+        a_ms,
+        aaaa_ms,
+        v4_connect_ms,
+        v6_connect_ms,
+        pmtu,
+        pmtu_v6,
+        portal,
+        dns_hijack,
+        mapped,
+        quic_ms,
+    ) = tokio::join!(
         resolve_time(server, dns::TYPE_A),
         resolve_time(server, dns::TYPE_AAAA),
         connect_time(v4),
@@ -304,6 +369,7 @@ pub async fn round(link: &Link) {
         portal(),
         dns::hijacked(link),
         stun_round(),
+        quic_round(),
     );
     let (portal_status, portal_location, clock_skew_secs) = match portal {
         Some((status, location, skew)) => (Some(status), location, skew),
@@ -328,6 +394,7 @@ pub async fn round(link: &Link) {
             .flatten()
             .next()
             .map(|mapped| mapped.ip().to_string()),
+        quic_ms,
     };
     for (target, pmtu) in [(PMTU_TARGET, pmtu), (PMTU_TARGET_V6, pmtu_v6)] {
         if let Some(pmtu) = pmtu.filter(|pmtu| *pmtu < PMTU_MAX) {
@@ -386,6 +453,37 @@ mod tests {
         // A reply to another transaction
         assert_eq!(stun_mapped(&plain, [0; 12]), None);
         assert_eq!(stun_mapped(&plain[..10], id), None);
+    }
+
+    #[test]
+    fn quic_version_negotiation() {
+        let dcid = [1, 2, 3, 4, 5, 6, 7, 8];
+        let scid = [9, 10, 11, 12, 13, 14, 15, 16];
+        let request = quic_request(dcid, scid);
+        assert_eq!(request.len(), 1200);
+        assert_eq!(request[..6], [0xc0, 0x0a, 0x0a, 0x0a, 0x0a, 8]);
+        assert_eq!(request[6..14], dcid);
+        assert_eq!(request[14], 8);
+        assert_eq!(request[15..23], scid);
+        assert!(request[23..].iter().all(|byte| *byte == 0));
+
+        // Header, then the versions the server supports
+        let mut reply = vec![0x80, 0, 0, 0, 0, 8];
+        reply.extend(scid);
+        reply.push(8);
+        reply.extend(dcid);
+        reply.extend([0, 0, 0, 1]);
+        assert!(quic_negotiation(&reply, dcid, scid));
+        // Not swapped, another connection or cut short
+        assert!(!quic_negotiation(&reply, scid, dcid));
+        assert!(!quic_negotiation(&reply, [0; 8], scid));
+        assert!(!quic_negotiation(&reply[..20], dcid, scid));
+        // A short header or a real version is not a negotiation
+        reply[0] = 0x40;
+        assert!(!quic_negotiation(&reply, dcid, scid));
+        reply[0] = 0x80;
+        reply[4] = 1;
+        assert!(!quic_negotiation(&reply, dcid, scid));
     }
 
     #[test]

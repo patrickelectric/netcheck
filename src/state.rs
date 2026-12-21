@@ -158,6 +158,7 @@ pub struct Extra {
     pub dns_hijack: Option<String>,
     pub nat: Option<String>,
     pub public_ip: Option<String>,
+    pub quic_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, Serialize)]
