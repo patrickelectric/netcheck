@@ -28,6 +28,11 @@ const PUBLIC: [(&str, &str); 4] = [
     ("quad9", "9.9.9.9"),
     ("opendns", "208.67.222.222"),
 ];
+const PUBLIC_V6: [(&str, &str); 3] = [
+    ("cloudflare", "2606:4700:4700::1111"),
+    ("google", "2001:4860:4860::8888"),
+    ("quad9", "2620:fe::fe"),
+];
 const DOH: [(&str, &str); 3] = [
     ("cloudflare", "https://cloudflare-dns.com/dns-query"),
     ("google", "https://dns.google/dns-query"),
@@ -196,6 +201,14 @@ pub fn resolvers(link: &Link) -> Vec<(String, IpAddr, String)> {
         known.extend(MAGIC_DNS.map(|address| ("magicdns", address, domain)));
     }
     known.extend(PUBLIC.map(|(name, address)| (name, address, DOMAIN)));
+    // Without a global address the IPv6 resolvers could only fail
+    if link
+        .ipv6
+        .iter()
+        .any(|address| super::link::is_global_v6(address))
+    {
+        known.extend(PUBLIC_V6.map(|(name, address)| (name, address, DOMAIN)));
+    }
 
     let system = link.dns_servers.iter().map(|server| {
         known
@@ -522,5 +535,36 @@ mod tests {
         ]
         .map(|(name, address, domain)| (name.into(), address.into(), domain.into()));
         assert_eq!(resolvers, expected);
+    }
+
+    #[test]
+    fn ipv6_resolvers() {
+        let mut link = Link {
+            ipv6: vec!["fe80::1/64".into(), "fd00::2/64".into()],
+            dns_servers: vec!["2606:4700:4700::1111".into()],
+            ..Default::default()
+        };
+        let list = |link: &Link| -> Vec<(String, String)> {
+            resolvers(link)
+                .into_iter()
+                .map(|(name, address, _)| (name, address.to_string()))
+                .collect()
+        };
+        assert!(list(&link)
+            .iter()
+            .all(|(_, address)| !address.contains(':') || address == "2606:4700:4700::1111"));
+
+        link.ipv6.push("2001:db8::2/64".into());
+        let expected = [
+            ("cloudflare", "2606:4700:4700::1111"),
+            ("cloudflare", "1.1.1.1"),
+            ("google", "8.8.8.8"),
+            ("quad9", "9.9.9.9"),
+            ("opendns", "208.67.222.222"),
+            ("google", "2001:4860:4860::8888"),
+            ("quad9", "2620:fe::fe"),
+        ]
+        .map(|(name, address)| (name.into(), address.into()));
+        assert_eq!(list(&link), expected);
     }
 }
