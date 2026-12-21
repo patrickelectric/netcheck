@@ -80,9 +80,12 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         extra.pmtu_v6.map_or("-".into(), |pmtu| pmtu.to_string())
     )));
     lines.push(Line::raw(format!(
-        "captive portal {}  dns hijack {}",
+        "captive portal {}  dns hijack {}  clock skew {} s",
         portal(extra),
-        extra.dns_hijack.as_deref().unwrap_or("none")
+        extra.dns_hijack.as_deref().unwrap_or("none"),
+        extra
+            .clock_skew_secs
+            .map_or("-".into(), |skew| skew.to_string())
     )));
     lines.push(Line::raw(format!(
         "nat {}  public ip {}",
