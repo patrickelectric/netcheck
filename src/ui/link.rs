@@ -5,12 +5,12 @@ use ratatui::widgets::{Block, List, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::unix_now;
-use crate::report::{counters, list, ms, portal};
+use crate::report::{counters, list, ms, portal, tls_errors};
 use crate::state::Snapshot;
 
 pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
     let [info, anomalies] =
-        Layout::vertical([Constraint::Length(17), Constraint::Min(4)]).areas(area);
+        Layout::vertical([Constraint::Length(18), Constraint::Min(4)]).areas(area);
     let link = &snapshot.link;
     let extra = &snapshot.extra;
 
@@ -92,6 +92,7 @@ pub fn draw(frame: &mut Frame, area: Rect, snapshot: &Snapshot) {
         extra.nat.as_deref().unwrap_or("-"),
         extra.public_ip.as_deref().unwrap_or("-")
     )));
+    lines.push(Line::raw(format!("tls errors {}", tls_errors(snapshot))));
     frame.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: true })
