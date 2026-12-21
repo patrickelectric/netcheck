@@ -149,7 +149,7 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
     output += &format!("  tls errors {}\n", tls_errors(snapshot));
 
     let extra = &snapshot.extra;
-    output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}, v6 {}\n  captive portal {}, dns hijack {}, clock skew {} s\n  nat {}, public ip {}\n",
+    output += &format!("\nExtra\n  global ipv6 {}, A {} ms, AAAA {} ms\n  connect v4 {} ms, v6 {} ms, happy eyeballs delay {} ms\n  path MTU {}, v6 {}\n  captive portal {}, dns hijack {}, clock skew {} s\n  nat {}, public ip {}, quic {} ms\n",
         extra.has_global_v6,
         ms(extra.a_ms),
         ms(extra.aaaa_ms),
@@ -162,7 +162,8 @@ pub fn text(snapshot: &Snapshot, verdict: &Verdict, verbose: bool) -> String {
         extra.dns_hijack.as_deref().unwrap_or("none"),
         extra.clock_skew_secs.map_or("-".into(), |skew| skew.to_string()),
         extra.nat.as_deref().unwrap_or("-"),
-        extra.public_ip.as_deref().unwrap_or("-")
+        extra.public_ip.as_deref().unwrap_or("-"),
+        ms(extra.quic_ms)
     );
 
     let speed = &snapshot.speed;
